@@ -387,7 +387,15 @@ void PollMouseMove (void)
         mouseymove = (short)_DX;
 
         controlx += mousexmove*10/(13-mouseadjustment);
-        controly += mouseymove*20/(13-mouseadjustment);
+        if (opt_mouselook)
+        {
+                int dp = (-mouseymove * (mouseadjustment + 2)) / 8;
+                player_pitch += (short)dp;
+                if (player_pitch > 56) player_pitch = 56;
+                else if (player_pitch < -56) player_pitch = -56;
+        }
+        else
+                controly += mouseymove*20/(13-mouseadjustment);
 }
 
 
@@ -629,10 +637,20 @@ void CheckKeys (void)
 
         {
                 static boolean prev_notex_key = false;
+                static boolean prev_mlook_key = false;
+                static boolean prev_tp_key = false;
                 boolean cur_notex_key = Keyboard[sc_T] && !Keyboard[sc_Tab] && !Keyboard[sc_Home];
+                boolean cur_mlook_key = Keyboard[sc_M] && !Keyboard[sc_Tab];
+                boolean cur_tp_key = Keyboard[sc_V] && !Keyboard[sc_Tab];
                 if (cur_notex_key && !prev_notex_key)
                         opt_notex = (boolean)!opt_notex;
+                if (cur_mlook_key && !prev_mlook_key)
+                        opt_mouselook = (boolean)!opt_mouselook;
+                if (cur_tp_key && !prev_tp_key)
+                        opt_thirdperson = (boolean)!opt_thirdperson;
                 prev_notex_key = cur_notex_key;
+                prev_mlook_key = cur_mlook_key;
+                prev_tp_key = cur_tp_key;
         }
 
 

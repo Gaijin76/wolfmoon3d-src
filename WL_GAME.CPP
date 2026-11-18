@@ -774,17 +774,22 @@ void InitTileHeights (void)
                                 if (ccode >= 1 && ccode <= 4)
                                 {
                                         tileheight[x][y].ceilz = (short)(ccode * TILE_UNIT_HEIGHT);
-                                        tileheight[x][y].flags &= ~TH_ARCH_CUTOUT;
+                                        tileheight[x][y].flags &= ~(TH_ARCH_CUTOUT | TH_SKY);
                                 }
                                 else if (ccode == 5)
                                 {
                                         tileheight[x][y].ceilz = TILE_UNIT_HEIGHT * 2 + (TILE_UNIT_HEIGHT / 2);
-                                        tileheight[x][y].flags &= ~TH_ARCH_CUTOUT;
+                                        tileheight[x][y].flags &= ~(TH_ARCH_CUTOUT | TH_SKY);
+                                }
+                                else if (ccode == 6)
+                                {
+                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT * 3;
+                                        tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~TH_ARCH_CUTOUT) | TH_SKY);
                                 }
                                 else if (ccode == 7)
                                 {
                                         tileheight[x][y].ceilz = TILE_UNIT_HEIGHT + (TILE_UNIT_HEIGHT / 2);
-                                        tileheight[x][y].flags |= TH_ARCH_CUTOUT;
+                                        tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~TH_SKY) | TH_ARCH_CUTOUT);
                                         tileheight[x][y].special = CELL_ARCHWAY;
                                 }
                                 if (oid >= 300 && oid <= 303)
@@ -879,9 +884,18 @@ void InitTileHeights (void)
                         }
                 }
                 player_eye_z = player->z + 32;
+                cam_eye_x = player->x;
+                cam_eye_y = player->y;
+                cam_eye_z = player_eye_z;
         }
         else
+        {
                 player_eye_z = 32;
+                cam_eye_z = 32;
+        }
+        player_pitch = 0;
+        cam_blend = 0;
+        cam_auto_pitch = 0;
 }
 
 short GetPointTileFloorZ (int tx, int ty, fixed wx, fixed wy)

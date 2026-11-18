@@ -998,6 +998,7 @@ extern  objtype         *actorat[MAPSIZE][MAPSIZE];
 #define TILE_UNIT_HEIGHT 64
 #define TH_ARCH_CUTOUT   0x01   // semicircular arch cutout above 1-tile ceiling
 #define TH_DIR_MASK      0x06   // 2-bit stair ascent direction (0=N, 1=E, 2=S, 3=W)
+#define TH_SKY           0x08   // open sky ceiling (renders parallax sky instead of flat roof)
 
 // Concave 90-degree corner fillet bitmask (per open room tile)
 #define FILLET_NW        0x01
@@ -1050,8 +1051,15 @@ extern  boolean         opt_floors;
 extern  boolean         opt_high_ceil;
 extern  boolean         opt_subfloors;
 extern  boolean         opt_notex;
+extern  boolean         opt_mouselook;
+extern  boolean         opt_thirdperson;
 extern  int             opt_vault;
 extern  short           player_eye_z;
+extern  short           player_pitch;
+extern  short           cam_blend;
+extern  long            cam_eye_x, cam_eye_y;
+extern  short           cam_eye_z;
+extern  short           cam_auto_pitch;
 #define MAX_STEP_UP     16
 #define MIN_HEADROOM    48
 void    InitTileHeights (void);
