@@ -773,6 +773,7 @@ typedef struct objstruct
         long            speed;
 
         short                   temp1,temp2,hidden;
+        short                   z,vz;
         struct          objstruct       *next,*prev;
 } objtype;
 
@@ -996,6 +997,7 @@ extern  objtype         *actorat[MAPSIZE][MAPSIZE];
 // Variable per-tile floor/ceiling heights (64 = 1 standard tile)
 #define TILE_UNIT_HEIGHT 64
 #define TH_ARCH_CUTOUT   0x01   // semicircular arch cutout above 1-tile ceiling
+#define TH_DIR_MASK      0x06   // 2-bit stair ascent direction (0=N, 1=E, 2=S, 3=W)
 
 // Concave 90-degree corner fillet bitmask (per open room tile)
 #define FILLET_NW        0x01
@@ -1015,6 +1017,8 @@ typedef enum
         CELL_NICCHIA,           // dead-end niche with inverse semicircular arch back wall
         CELL_ARCHWAY,           // 1-tile passage with semicircular arch cutout
         CELL_STAIRS,            // reserved: stepped floor elevation
+        CELL_STAIR1_4,          // 4-step flight: 1/8 to 4/8 (1/2) cell height
+        CELL_STAIR5_8,          // 4-step flight: 5/8 to 8/8 (1) cell height
         CELL_SLOPE,             // reserved: inclined floor/ceiling plane
         CELL_PILLAR,            // central column / obstacle
         CELL_DOOR_TOP,          // Doom-style door sliding upward
@@ -1033,6 +1037,8 @@ typedef struct
 
 extern  tileheight_t    tileheight[MAPSIZE][MAPSIZE];
 extern  byte            tilefillet[MAPSIZE][MAPSIZE];
+extern  byte            plat_fillet[MAPSIZE][MAPSIZE];
+extern  byte            plat_bevel[MAPSIZE][MAPSIZE];
 extern  boolean         area_has_lamp[NUMAREAS];
 extern  int             area_floor_tex[NUMAREAS];
 extern  int             area_dom_wall[NUMAREAS];
@@ -1042,8 +1048,14 @@ extern  boolean         opt_planes;
 extern  boolean         opt_room_light;
 extern  boolean         opt_floors;
 extern  boolean         opt_high_ceil;
+extern  boolean         opt_subfloors;
+extern  boolean         opt_notex;
 extern  int             opt_vault;
+extern  short           player_eye_z;
+#define MAX_STEP_UP     16
+#define MIN_HEADROOM    48
 void    InitTileHeights (void);
+short   GetPointTileFloorZ (int tx, int ty, fixed wx, fixed wy);
 byte    PlainWallTile (byte wt);
 
 extern  objtype         *player;

@@ -40,6 +40,7 @@ short                   anglefrac;
 short                   gotgatgun;      // JR
 
 objtype         *LastAttacker;
+short           player_eye_z = 32;
 
 /*
 =============================================================================
@@ -833,6 +834,28 @@ boolean TryMove (objtype *ob)
 						}
 						else return false;
 					}
+					if (!check || check >= objlist)
+					{
+						byte sp = tileheight[x][y].special;
+						short fz;
+						short cz = opt_high_ceil ? tileheight[x][y].ceilz : TILE_UNIT_HEIGHT;
+						if (opt_high_ceil && (tileheight[x][y].flags & TH_ARCH_CUTOUT))
+							cz += 32;
+						if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8)
+						{
+							long cx = ob->x, cy = ob->y;
+							long tx0 = (long)x << TILESHIFT, ty0 = (long)y << TILESHIFT;
+							if (cx < tx0) cx = tx0; else if (cx > tx0 + 0xffffL) cx = tx0 + 0xffffL;
+							if (cy < ty0) cy = ty0; else if (cy > ty0 + 0xffffL) cy = ty0 + 0xffffL;
+							fz = GetPointTileFloorZ(x, y, cx, cy);
+						}
+						else
+							fz = tileheight[x][y].floorz;
+						if (fz - ob->z > MAX_STEP_UP)
+							return false;
+						if (cz - fz < MIN_HEADROOM || cz - ob->z < MIN_HEADROOM)
+							return false;
+					}
 				}
 
 //
@@ -1420,6 +1443,76 @@ void    T_Player (objtype *ob)
         pluy = (word) (player->y >> UNSIGNEDSHIFT);
         player->tilex = (short)(player->x >> TILESHIFT);                // scale to tile values
         player->tiley = (short)(player->y >> TILESHIFT);
+
+        {
+                int xl = (ob->x - PLAYERSIZE) >> TILESHIFT;
+                int yl = (ob->y - PLAYERSIZE) >> TILESHIFT;
+                int xh = (ob->x + PLAYERSIZE) >> TILESHIFT;
+                int yh = (ob->y + PLAYERSIZE) >> TILESHIFT;
+                int tx, ty;
+                short ground_z = -32000;
+                short target_eye;
+
+                if (xl < 0) xl = 0;
+                if (yl < 0) yl = 0;
+                if (xh >= mapwidth) xh = mapwidth - 1;
+                if (yh >= mapheight) yh = mapheight - 1;
+
+                for (ty = yl; ty <= yh; ty++)
+                {
+                        for (tx = xl; tx <= xh; tx++)
+                        {
+                                if (tilemap[tx][ty] == 0 || (tilemap[tx][ty] & 0x80))
+                                {
+                                        byte sp = tileheight[tx][ty].special;
+                                        short fz;
+                                        if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8)
+                                        {
+                                                if (tx == ob->tilex && ty == ob->tiley)
+                                                        fz = GetPointTileFloorZ(tx, ty, ob->x, ob->y);
+                                                else
+                                                        continue;
+                                        }
+                                        else
+                                                fz = tileheight[tx][ty].floorz;
+                                        if (fz <= ob->z + MAX_STEP_UP && fz > ground_z)
+                                                ground_z = fz;
+                                }
+                        }
+                }
+                if (ground_z == -32000)
+                        ground_z = tileheight[ob->tilex][ob->tiley].floorz;
+
+                if (ob->z > ground_z)
+                {
+                        short dt = (short)(tics > 0 ? tics : 1);
+                        ob->vz -= (short)(2 * dt);
+                        if (ob->vz < -16) ob->vz = -16;
+                        ob->z += (short)(ob->vz * dt);
+                        if (ob->z <= ground_z)
+                        {
+                                ob->z = ground_z;
+                                ob->vz = 0;
+                        }
+                }
+                else if (ob->z < ground_z)
+                {
+                        ob->z = ground_z;
+                        ob->vz = 0;
+                }
+
+                target_eye = ob->z + 32;
+                if (player_eye_z < target_eye)
+                {
+                        player_eye_z += (short)(4 * (tics > 0 ? tics : 1));
+                        if (player_eye_z > target_eye) player_eye_z = target_eye;
+                }
+                else if (player_eye_z > target_eye)
+                {
+                        player_eye_z -= (short)(6 * (tics > 0 ? tics : 1));
+                        if (player_eye_z < target_eye) player_eye_z = target_eye;
+                }
+        }
 }
 
 

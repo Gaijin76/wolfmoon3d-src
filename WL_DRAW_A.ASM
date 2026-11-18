@@ -47,12 +47,11 @@ _AsmDrawWallFast proc near
 @@dw_tall:
         mov     eax, edx
         sar     eax, 16
-        cmp     eax, 63
-        je      @@dw_r1
-        cmp     eax, 64
-        je      @@dw_r62
         not     eax
         and     eax, 63
+        jz      @@dw_r1
+        cmp     eax, 63
+        je      @@dw_r62
         jmp     @@dw_tdraw
 @@dw_r1:
         mov     eax, 1
@@ -143,12 +142,11 @@ _AsmDrawVaultSpan proc near
         shl     eax, 6
         mov     esi, edx
         sar     esi, 16
-        cmp     esi, 63
-        je      @@asn_r1
-        cmp     esi, 64
-        je      @@asn_r62
         not     esi
         and     esi, 63
+        jz      @@asn_r1
+        cmp     esi, 63
+        je      @@asn_r62
         jmp     @@asn_px
 @@asn_r1:
         mov     esi, 1
@@ -176,12 +174,11 @@ _AsmDrawVaultSpan proc near
         shl     eax, 6
         mov     esi, edx
         sar     esi, 16
-        cmp     esi, 63
-        je      @@asf_r1
-        cmp     esi, 64
-        je      @@asf_r62
         not     esi
         and     esi, 63
+        jz      @@asf_r1
+        cmp     esi, 63
+        je      @@asf_r62
         jmp     @@asf_px
 @@asf_r1:
         mov     esi, 1

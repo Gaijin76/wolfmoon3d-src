@@ -627,6 +627,14 @@ void CheckKeys (void)
 
         scan = LastScan;
 
+        {
+                static boolean prev_notex_key = false;
+                boolean cur_notex_key = Keyboard[sc_T] && !Keyboard[sc_Tab] && !Keyboard[sc_Home];
+                if (cur_notex_key && !prev_notex_key)
+                        opt_notex = (boolean)!opt_notex;
+                prev_notex_key = cur_notex_key;
+        }
+
 
         #ifdef SPEAR
         //

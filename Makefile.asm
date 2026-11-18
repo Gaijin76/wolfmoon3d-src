@@ -20,7 +20,7 @@ WOLF3DA.EXE: $(OBJS)
 	$(LD) name WOLF3DA.EXE SYS dos4g op m op maxe=25 @link_asm.rsp
 	@rm -f link_asm.rsp
 
-WL_DRAW_ASM.OBJ: WL_DRAW.CPP
+WL_DRAW_ASM.OBJ: WL_DRAW.CPP wl_def.h
 	$(CXX) WL_DRAW.CPP $(DRAW_CXXFLAGS) -DUSE_ASM -fo=WL_DRAW_ASM.OBJ
 
 .ASM.OBJ:

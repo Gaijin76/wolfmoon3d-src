@@ -20,7 +20,7 @@ WOLF3D.EXE: $(OBJS)
 	$(LD) name WOLF3D.EXE SYS dos4g op m op maxe=25 @link.rsp
 	@rm -f link.rsp
 
-WL_DRAW.OBJ: WL_DRAW.CPP
+WL_DRAW.OBJ: WL_DRAW.CPP wl_def.h
 	$(CXX) WL_DRAW.CPP $(DRAW_CXXFLAGS) -fo=WL_DRAW.OBJ
 
 .ASM.OBJ:

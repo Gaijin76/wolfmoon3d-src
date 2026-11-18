@@ -50,6 +50,8 @@ void GameLoop (void);
 
 tileheight_t tileheight[MAPSIZE][MAPSIZE];
 byte tilefillet[MAPSIZE][MAPSIZE];
+byte plat_fillet[MAPSIZE][MAPSIZE];
+byte plat_bevel[MAPSIZE][MAPSIZE];
 boolean area_has_lamp[NUMAREAS];
 int area_floor_tex[NUMAREAS];
 int area_dom_wall[NUMAREAS];
@@ -76,8 +78,10 @@ static boolean IsCorridorSideForDoor (int tx, int ty)
 static boolean DoorCanSwingAt (int x, int y, boolean vertical)
 {
         if (vertical)
-                return !(IsCorridorSideForDoor(x - 1, y) || IsCorridorSideForDoor(x + 1, y));
-        return !(IsCorridorSideForDoor(x, y - 1) || IsCorridorSideForDoor(x, y + 1));
+                return IsWallSolidForHeight(x, y - 1) && IsWallSolidForHeight(x, y + 1) &&
+                       !(IsCorridorSideForDoor(x - 1, y) || IsCorridorSideForDoor(x + 1, y));
+        return IsWallSolidForHeight(x - 1, y) && IsWallSolidForHeight(x + 1, y) &&
+               !(IsCorridorSideForDoor(x, y - 1) || IsCorridorSideForDoor(x, y + 1));
 }
 
 static word GetAreaAtTile (int x, int y)
@@ -200,6 +204,81 @@ byte PlainWallTile (byte wt)
         }
 }
 
+static boolean IsFlatOpenPlat (int x, int y)
+{
+        byte sp;
+        if (x < 0 || x >= mapwidth || y < 0 || y >= mapheight)
+                return false;
+        if (tilemap[x][y] != 0)
+                return false;
+        sp = tileheight[x][y].special;
+        return (sp != CELL_STAIR1_4 && sp != CELL_STAIR5_8);
+}
+
+static boolean IsPlatAnchor (int x, int y, short ref_fz)
+{
+        byte sp;
+        short top_z;
+        if (x < 0 || x >= mapwidth || y < 0 || y >= mapheight)
+                return true;
+        if (tilemap[x][y] != 0 && !(tilemap[x][y] & 0x80))
+                return true;
+        if (tilemap[x][y] != 0)
+                return false;
+        sp = tileheight[x][y].special;
+        if (sp == CELL_STAIR1_4)
+                top_z = tileheight[x][y].floorz + (TILE_UNIT_HEIGHT / 2);
+        else if (sp == CELL_STAIR5_8)
+                top_z = tileheight[x][y].floorz + TILE_UNIT_HEIGHT;
+        else
+                top_z = tileheight[x][y].floorz;
+        return (top_z >= ref_fz && tileheight[x][y].floorz <= ref_fz);
+}
+
+static void InitPlatformEdges (void)
+{
+        static const int cdx[4] = {-1, 1, -1, 1};
+        static const int cdy[4] = {-1, -1, 1, 1};
+        static const byte cbit[4] = {FILLET_NW, FILLET_NE, FILLET_SW, FILLET_SE};
+        int x, y, c;
+
+        for (x = 1; x < mapwidth - 1; x++)
+        {
+                for (y = 1; y < mapheight - 1; y++)
+                {
+                        short fz;
+                        if (!IsFlatOpenPlat(x, y))
+                                continue;
+                        fz = tileheight[x][y].floorz;
+                        for (c = 0; c < 4; c++)
+                        {
+                                int hx = x + cdx[c], vy = y + cdy[c];
+                                int ox = x - cdx[c], oy = y - cdy[c];
+                                // Concave platform corner: two exposed edges and diagonal share a higher flat floor
+                                if (IsFlatOpenPlat(hx, y) && IsFlatOpenPlat(x, vy) && IsFlatOpenPlat(hx, vy) &&
+                                    tileheight[hx][y].floorz > fz &&
+                                    tileheight[x][vy].floorz == tileheight[hx][y].floorz &&
+                                    tileheight[hx][vy].floorz == tileheight[hx][y].floorz &&
+                                    IsFlatOpenPlat(ox, y) && IsFlatOpenPlat(x, oy) &&
+                                    tileheight[ox][y].floorz <= fz && tileheight[x][oy].floorz <= fz)
+                                {
+                                        plat_fillet[x][y] |= cbit[c];
+                                }
+                                // Convex platform corner: two exposed edges and diagonal are lower flat floors,
+                                // anchored on the opposite two sides
+                                if (IsFlatOpenPlat(hx, y) && IsFlatOpenPlat(x, vy) && IsFlatOpenPlat(hx, vy) &&
+                                    tileheight[hx][y].floorz < fz &&
+                                    tileheight[x][vy].floorz < fz &&
+                                    tileheight[hx][vy].floorz < fz &&
+                                    IsPlatAnchor(ox, y, fz) && IsPlatAnchor(x, oy, fz))
+                                {
+                                        plat_bevel[x][y] |= cbit[c];
+                                }
+                        }
+                }
+        }
+}
+
 void InitTileHeights (void)
 {
         int x, y;
@@ -243,6 +322,8 @@ void InitTileHeights (void)
                         tileheight[x][y].archtex = 0;
                         tileheight[x][y].special = CELL_NORMAL;
                         tilefillet[x][y] = 0;
+                        plat_fillet[x][y] = 0;
+                        plat_bevel[x][y] = 0;
 
                         if (tilemap[x][y] & 0x80)
                         {
@@ -565,28 +646,6 @@ void InitTileHeights (void)
                 }
         }
 
-        // Openings adjacent to a cylindrical pillar: flat 1.5-cell architrave (no arch cutout)
-        for (x = 0; x < mapwidth; x++)
-        {
-                for (y = 0; y < mapheight; y++)
-                {
-                        if (tilemap[x][y] == 0 && tileheight[x][y].ceilz == TILE_UNIT_HEIGHT)
-                        {
-                                boolean adj_pillar =
-                                        (x > 0 && tileheight[x - 1][y].special == CELL_PILLAR) ||
-                                        (x < mapwidth - 1 && tileheight[x + 1][y].special == CELL_PILLAR) ||
-                                        (y > 0 && tileheight[x][y - 1].special == CELL_PILLAR) ||
-                                        (y < mapheight - 1 && tileheight[x][y + 1].special == CELL_PILLAR);
-                                if (adj_pillar)
-                                {
-                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT + (TILE_UNIT_HEIGHT / 2);
-                                        tileheight[x][y].flags &= ~TH_ARCH_CUTOUT;
-                                        tileheight[x][y].special = CELL_NORMAL;
-                                }
-                        }
-                }
-        }
-
         // Third pass: find dominant wall texture per area for floor texturing
         {
                 static short wall_counts[NUMAREAS][64];
@@ -683,6 +742,171 @@ void InitTileHeights (void)
                         }
                 }
         }
+
+        // Apply custom Info Plane (Plane 1) height & stair tags (bit 15 = 0x8000)
+        for (x = 0; x < mapwidth; x++)
+        {
+                for (y = 0; y < mapheight; y++)
+                {
+                        word tag = MAPSPOT(x, y, 1);
+                        if ((tag & 0x8000) && tilemap[x][y] == 0)
+                        {
+                                int oid = tag & 0x01FF;
+                                int fcode = (tag >> 9) & 7;
+                                int ccode = (tag >> 12) & 7;
+                                if (opt_subfloors)
+                                {
+                                        switch (fcode)
+                                        {
+                                        case 1: tileheight[x][y].floorz = -TILE_UNIT_HEIGHT; break;
+                                        case 2: tileheight[x][y].floorz = -TILE_UNIT_HEIGHT * 2; break;
+                                        case 3: tileheight[x][y].floorz = -TILE_UNIT_HEIGHT * 3; break;
+                                        case 4: tileheight[x][y].floorz = TILE_UNIT_HEIGHT; break;
+                                        case 5: tileheight[x][y].floorz = TILE_UNIT_HEIGHT * 2; break;
+                                        case 6: tileheight[x][y].floorz = TILE_UNIT_HEIGHT / 2; break;
+                                        }
+                                        if (fcode == 4 || fcode == 5 || fcode == 6)
+                                        {
+                                                tileheight[x][y].special = CELL_NORMAL;
+                                                tilefillet[x][y] = 0;
+                                        }
+                                }
+                                if (ccode >= 1 && ccode <= 4)
+                                {
+                                        tileheight[x][y].ceilz = (short)(ccode * TILE_UNIT_HEIGHT);
+                                        tileheight[x][y].flags &= ~TH_ARCH_CUTOUT;
+                                }
+                                else if (ccode == 5)
+                                {
+                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT * 2 + (TILE_UNIT_HEIGHT / 2);
+                                        tileheight[x][y].flags &= ~TH_ARCH_CUTOUT;
+                                }
+                                else if (ccode == 7)
+                                {
+                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT + (TILE_UNIT_HEIGHT / 2);
+                                        tileheight[x][y].flags |= TH_ARCH_CUTOUT;
+                                        tileheight[x][y].special = CELL_ARCHWAY;
+                                }
+                                if (oid >= 300 && oid <= 303)
+                                {
+                                        tileheight[x][y].special = CELL_STAIR1_4;
+                                        tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~TH_DIR_MASK) | (((oid - 300) & 3) << 1));
+                                        tilefillet[x][y] = 0;
+                                }
+                                else if (oid >= 304 && oid <= 307)
+                                {
+                                        tileheight[x][y].special = CELL_STAIR5_8;
+                                        tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~TH_DIR_MASK) | (((oid - 304) & 3) << 1));
+                                        tilefillet[x][y] = 0;
+                                }
+                        }
+                }
+        }
+
+        // Keep cylindrical pillars only when all 4 cardinal neighbors have matching flat floor & flat ceiling
+        for (x = 1; x < mapwidth - 1; x++)
+        {
+                for (y = 1; y < mapheight - 1; y++)
+                {
+                        if (tileheight[x][y].special == CELL_PILLAR)
+                        {
+                                int d;
+                                int nx[4];
+                                int ny[4];
+                                short ref_fz = tileheight[x - 1][y].floorz;
+                                short ref_cz = tileheight[x - 1][y].ceilz;
+                                boolean keep = true;
+                                nx[0] = x - 1; ny[0] = y;
+                                nx[1] = x + 1; ny[1] = y;
+                                nx[2] = x;     ny[2] = y - 1;
+                                nx[3] = x;     ny[3] = y + 1;
+                                for (d = 0; d < 4; d++)
+                                {
+                                        int px = nx[d], py = ny[d];
+                                        byte sp = tileheight[px][py].special;
+                                        if (tilemap[px][py] != 0 ||
+                                            sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8 ||
+                                            (tileheight[px][py].flags & TH_ARCH_CUTOUT) ||
+                                            tileheight[px][py].floorz != ref_fz ||
+                                            tileheight[px][py].ceilz != ref_cz)
+                                        {
+                                                keep = false;
+                                                break;
+                                        }
+                                }
+                                if (!keep)
+                                        tileheight[x][y].special = CELL_NORMAL;
+                        }
+                }
+        }
+
+        // Openings adjacent to a validated cylindrical pillar: flat 1.5-cell architrave (no arch cutout)
+        for (x = 0; x < mapwidth; x++)
+        {
+                for (y = 0; y < mapheight; y++)
+                {
+                        if (tilemap[x][y] == 0 && tileheight[x][y].ceilz == TILE_UNIT_HEIGHT)
+                        {
+                                boolean adj_pillar =
+                                        (x > 0 && tileheight[x - 1][y].special == CELL_PILLAR) ||
+                                        (x < mapwidth - 1 && tileheight[x + 1][y].special == CELL_PILLAR) ||
+                                        (y > 0 && tileheight[x][y - 1].special == CELL_PILLAR) ||
+                                        (y < mapheight - 1 && tileheight[x][y + 1].special == CELL_PILLAR);
+                                if (adj_pillar)
+                                {
+                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT + (TILE_UNIT_HEIGHT / 2);
+                                        tileheight[x][y].flags &= ~TH_ARCH_CUTOUT;
+                                        tileheight[x][y].special = CELL_NORMAL;
+                                }
+                        }
+                }
+        }
+
+        InitPlatformEdges ();
+
+        // Initialize entity and camera vertical coordinates
+        if (player)
+        {
+                if (!loadedgame)
+                {
+                        objtype *ob;
+                        player->z = GetPointTileFloorZ(player->tilex, player->tiley, player->x, player->y);
+                        player->vz = 0;
+                        for (ob = player->next; ob; ob = ob->next)
+                        {
+                                ob->z = GetPointTileFloorZ(ob->tilex, ob->tiley, ob->x, ob->y);
+                                ob->vz = 0;
+                        }
+                }
+                player_eye_z = player->z + 32;
+        }
+        else
+                player_eye_z = 32;
+}
+
+short GetPointTileFloorZ (int tx, int ty, fixed wx, fixed wy)
+{
+        byte sp;
+        if (tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+                return 0;
+        sp = tileheight[tx][ty].special;
+        if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8)
+        {
+                int ux = (int)((wx - ((long)tx << TILESHIFT)) >> 10);
+                int uy = (int)((wy - ((long)ty << TILESHIFT)) >> 10);
+                int sdir = (tileheight[tx][ty].flags >> 1) & 3;
+                int u, step, base_off;
+                if (ux < 0) ux = 0; else if (ux > 63) ux = 63;
+                if (uy < 0) uy = 0; else if (uy > 63) uy = 63;
+                if (sdir == 0)      u = 63 - uy;
+                else if (sdir == 1) u = ux;
+                else if (sdir == 2) u = uy;
+                else                u = 63 - ux;
+                step = u >> 4;
+                base_off = (sp == CELL_STAIR5_8) ? 5 : 1;
+                return tileheight[tx][ty].floorz + (short)((step + base_off) * 8);
+        }
+        return tileheight[tx][ty].floorz;
 }
 
 /*
@@ -855,6 +1079,12 @@ void ScanInfoPlane (void)
                         tile = *start++;
                         if (!tile)
                                 continue;
+                        if (tile & 0x8000)
+                        {
+                                tile &= 0x01FF;
+                                if (!tile)
+                                        continue;
+                        }
 
                         switch (tile)
                         {
