@@ -2179,11 +2179,17 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
    }
    if(tileheight[tx][ty].special == CELL_SLOPE)
    {
-      if(opt_high_ceil && !(tileheight[tx][ty].flags & (TH_ARCH_CUTOUT | TH_SKY)) &&
-         tileheight[tx][ty].ceilz >= TILE_UNIT_HEIGHT * 2)
-         DrawRoomVault(tx, ty, x0, y0, x1, y1);
       DrawSlopeSegment(tx, ty, x0, y0, x1, y1);
-      return;
+      if(!opt_arc || !opt_high_ceil)
+         return;
+      if(!(tileheight[tx][ty].flags & TH_ARCH_CUTOUT))
+      {
+         if(!(tileheight[tx][ty].flags & TH_SKY) && tileheight[tx][ty].ceilz >= TILE_UNIT_HEIGHT * 2)
+            DrawRoomVault(tx, ty, x0, y0, x1, y1);
+         return;
+      }
+      if(col_ytop > col_ybot)
+         return;
    }
    if(!opt_arc || !opt_high_ceil)
       return;
