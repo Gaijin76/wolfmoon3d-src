@@ -294,22 +294,33 @@ void InitTileHeights (void)
         } niche_groups[128];
         int num_niche_groups = 0;
 
-        for (x = 0; x < NUMAREAS; x++)
-                area_has_lamp[x] = false;
-
-        for (stat = &statobjlist[0]; stat < laststatobj; stat++)
         {
-                if (stat->shapenum == SPR_STAT_3 ||
-                    stat->shapenum == SPR_STAT_4 ||
-                    stat->shapenum == SPR_STAT_14
-#ifdef SPEAR
-                    || stat->shapenum == SPR_STAT_40
-#endif
-                   )
+                boolean any_lamp = false;
+                for (x = 0; x < NUMAREAS; x++)
+                        area_has_lamp[x] = false;
+
+                for (stat = &statobjlist[0]; stat < laststatobj; stat++)
                 {
-                        word atile = MAPSPOT(stat->tilex, stat->tiley, 0);
-                        if (atile >= AREATILE && atile < AREATILE + NUMAREAS)
-                                area_has_lamp[atile - AREATILE] = true;
+                        if (stat->shapenum == SPR_STAT_3 ||
+                            stat->shapenum == SPR_STAT_4 ||
+                            stat->shapenum == SPR_STAT_14
+#ifdef SPEAR
+                            || stat->shapenum == SPR_STAT_40
+#endif
+                           )
+                        {
+                                word atile = MAPSPOT(stat->tilex, stat->tiley, 0);
+                                if (atile >= AREATILE && atile < AREATILE + NUMAREAS)
+                                {
+                                        area_has_lamp[atile - AREATILE] = true;
+                                        any_lamp = true;
+                                }
+                        }
+                }
+                if (!any_lamp)
+                {
+                        for (x = 0; x < NUMAREAS; x++)
+                                area_has_lamp[x] = true;
                 }
         }
 
@@ -365,12 +376,28 @@ void InitTileHeights (void)
                                 boolean n_sol = IsWallSolidForHeight(x, y - 1);
                                 boolean s_sol = IsWallSolidForHeight(x, y + 1);
                                 int n_solid = (w_sol ? 1 : 0) + (e_sol ? 1 : 0) + (n_sol ? 1 : 0) + (s_sol ? 1 : 0);
+                                boolean is_elbow = false;
 
-                                // 1-tile-wide straight corridor -> 1 tile tall;
-                                // turns, intersections, and wider rooms -> 2 tiles tall.
+                                // 1-tile-wide straight corridor and 90-degree tunnel elbows -> 1 tile tall;
+                                // intersections and wider rooms -> 2 tiles tall.
                                 is_corridor = ((w_sol && e_sol) || (n_sol && s_sol));
+                                if (!is_corridor && n_solid == 2)
+                                {
+                                        if (w_sol && n_sol && IsWallSolidForHeight(x + 1, y + 1) &&
+                                            IsWallSolidForHeight(x + 1, y - 1) && IsWallSolidForHeight(x - 1, y + 1))
+                                                is_elbow = true;
+                                        else if (e_sol && n_sol && IsWallSolidForHeight(x - 1, y + 1) &&
+                                                 IsWallSolidForHeight(x - 1, y - 1) && IsWallSolidForHeight(x + 1, y + 1))
+                                                is_elbow = true;
+                                        else if (w_sol && s_sol && IsWallSolidForHeight(x + 1, y - 1) &&
+                                                 IsWallSolidForHeight(x + 1, y + 1) && IsWallSolidForHeight(x - 1, y - 1))
+                                                is_elbow = true;
+                                        else if (e_sol && s_sol && IsWallSolidForHeight(x - 1, y - 1) &&
+                                                 IsWallSolidForHeight(x - 1, y + 1) && IsWallSolidForHeight(x + 1, y - 1))
+                                                is_elbow = true;
+                                }
 
-                                tileheight[x][y].ceilz = is_corridor ? TILE_UNIT_HEIGHT : (TILE_UNIT_HEIGHT * 2);
+                                tileheight[x][y].ceilz = (is_corridor || is_elbow) ? TILE_UNIT_HEIGHT : (TILE_UNIT_HEIGHT * 2);
                                 if (is_corridor)
                                 {
                                         tileheight[x][y].flags = TH_ARCH_CUTOUT;
@@ -457,7 +484,8 @@ void InitTileHeights (void)
                                 tileheight[x][y].ceilz = TILE_UNIT_HEIGHT * 2;
                         }
 
-                        if (tilemap[x][y] == 0 && tileheight[x][y].ceilz > TILE_UNIT_HEIGHT)
+                        if (tilemap[x][y] == 0 && !(tileheight[x][y].flags & TH_ARCH_CUTOUT) &&
+                            tileheight[x][y].special == CELL_NORMAL)
                         {
                                 byte full_f = 0;
                                 byte fill_f = 0;

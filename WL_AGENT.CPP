@@ -1459,31 +1459,56 @@ static void UpdateThirdPersonCamera (objtype *ob)
             tx > 0 && tx < mapwidth - 1 && ty > 0 && ty < mapheight - 1 &&
             tilemap[tx][ty] == 0 && !(tileheight[tx][ty].flags & TH_ARCH_CUTOUT))
         {
-                boolean ns_walls = (tilemap[tx][ty - 1] != 0 && tilemap[tx][ty + 1] != 0);
-                boolean ew_walls = (tilemap[tx - 1][ty] != 0 && tilemap[tx + 1][ty] != 0);
                 boolean sky = ((tileheight[tx][ty].flags & TH_SKY) != 0);
-                if (!ns_walls && !ew_walls &&
-                    (sky || (tileheight[tx][ty].ceilz - ob->z >= 96)))
+                if (sky || (tileheight[tx][ty].ceilz - ob->z >= 88))
                 {
-                        boolean tight_adj = false;
-                        int dx_n, dy_n;
-                        for (dx_n = -1; dx_n <= 1 && !tight_adj; dx_n++)
+                        boolean has_room_3x3 = false;
+                        int bx0, by0;
+                        for (bx0 = tx - 2; bx0 <= tx && !has_room_3x3; bx0++)
                         {
-                                for (dy_n = -1; dy_n <= 1; dy_n++)
+                                for (by0 = ty - 2; by0 <= ty && !has_room_3x3; by0++)
                                 {
-                                        int ntx, nty;
-                                        if ((dx_n && dy_n) || (!dx_n && !dy_n))
+                                        int ix, iy, ok_cnt = 0;
+                                        if (bx0 < 1 || by0 < 1 || bx0 + 2 >= mapwidth - 1 || by0 + 2 >= mapheight - 1)
                                                 continue;
-                                        ntx = tx + dx_n;
-                                        nty = ty + dy_n;
-                                        if (tilemap[ntx][nty] == 0 &&
-                                            !(tileheight[ntx][nty].flags & TH_SKY) &&
-                                            (tileheight[ntx][nty].ceilz - ob->z < 88))
-                                                tight_adj = true;
+                                        for (ix = 0; ix < 3; ix++)
+                                        {
+                                                for (iy = 0; iy < 3; iy++)
+                                                {
+                                                        int cx = bx0 + ix, cy = by0 + iy;
+                                                        if (tilemap[cx][cy] == 0 &&
+                                                            !(tileheight[cx][cy].flags & TH_ARCH_CUTOUT) &&
+                                                            ((tileheight[cx][cy].flags & TH_SKY) ||
+                                                             (tileheight[cx][cy].ceilz - ob->z >= 88)))
+                                                                ok_cnt++;
+                                                }
+                                        }
+                                        if (ok_cnt >= 8)
+                                                has_room_3x3 = true;
                                 }
                         }
-                        if (!tight_adj)
-                                in_hall = true;
+                        if (has_room_3x3)
+                        {
+                                boolean tight_adj = false;
+                                int dx_n, dy_n;
+                                for (dx_n = -1; dx_n <= 1 && !tight_adj; dx_n++)
+                                {
+                                        for (dy_n = -1; dy_n <= 1; dy_n++)
+                                        {
+                                                int ntx, nty;
+                                                if ((dx_n && dy_n) || (!dx_n && !dy_n))
+                                                        continue;
+                                                ntx = tx + dx_n;
+                                                nty = ty + dy_n;
+                                                if (tilemap[ntx][nty] == 0 &&
+                                                    !(tileheight[ntx][nty].flags & TH_SKY) &&
+                                                    (tileheight[ntx][nty].ceilz - ob->z < 88))
+                                                        tight_adj = true;
+                                        }
+                                }
+                                if (!tight_adj)
+                                        in_hall = true;
+                        }
                 }
         }
 
@@ -1669,13 +1694,13 @@ void    T_Player (objtype *ob)
                 short dt = (short)(tics > 0 ? tics : 1);
                 if (Keyboard[sc_PgUp])
                 {
-                        player_pitch += (short)(3 * dt);
-                        if (player_pitch > 56) player_pitch = 56;
+                        player_pitch += (short)(4 * dt);
+                        if (player_pitch > 88) player_pitch = 88;
                 }
                 if (Keyboard[sc_PgDn])
                 {
-                        player_pitch -= (short)(3 * dt);
-                        if (player_pitch < -56) player_pitch = -56;
+                        player_pitch -= (short)(4 * dt);
+                        if (player_pitch < -88) player_pitch = -88;
                 }
                 if (Keyboard[sc_Home])
                         player_pitch = 0;

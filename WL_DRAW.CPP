@@ -2393,7 +2393,7 @@ static void ApplyFloorTransition(int nx, int ny, int prev_x, int prev_y, boolean
 static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
 {
    short next_floorz, next_ceilz, cut_z;
-   boolean next_sky;
+   boolean next_sky, exit_arch_to_flat;
    long old_xint, bnd_x;
    int wallh, y_bound, wallpic, texture, u;
    byte *tex;
@@ -2406,8 +2406,11 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
    next_floorz = GetPointTileFloorZ(nx, ny, bnd_x, yintercept);
    next_ceilz = opt_high_ceil ? tileheight[nx][ny].ceilz : TILE_UNIT_HEIGHT;
    next_sky = opt_high_ceil && ((tileheight[nx][ny].flags & TH_SKY) != 0);
+   exit_arch_to_flat = (next_ceilz == cur_ceilz && !cur_ceil_sky && !next_sky &&
+                        opt_arc && !(tileheight[nx][ny].flags & TH_ARCH_CUTOUT) &&
+                        IsArchCutoutOnAxis(prev_x, prev_y, true));
 
-   if(next_ceilz != cur_ceilz || next_sky != cur_ceil_sky || next_floorz != cur_floorz)
+   if(next_ceilz != cur_ceilz || next_sky != cur_ceil_sky || next_floorz != cur_floorz || exit_arch_to_flat)
    {
       old_xint = xintercept;
       xintercept = bnd_x;
@@ -2416,7 +2419,39 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
 
       if(wallh <= 0) wallh = 800;
 
-      if(!(cur_ceil_sky && next_sky))
+      if(exit_arch_to_flat)
+      {
+         short top_z;
+         u = ((yintercept + texdelta) >> 10) & 63;
+         top_z = cur_ceilz + arch_offset[u];
+         if(top_z > next_ceilz)
+         {
+            wallpic = PickArchTextureVert(prev_x, prev_y);
+            texture = ((yintercept + texdelta) >> 4) & 0xfc0;
+            if(xtilestep == -1)
+               texture = 0xfc0 - texture;
+            tex = Pages + (wallpic << 12) + texture;
+            col_dark_room = IsCellDark(prev_x, prev_y);
+            col_skip_floor_span = true;
+            DrawWallSlice(pixx, next_ceilz, top_z, wallh, tex, col_ytop, col_ybot);
+            col_skip_floor_span = false;
+            col_dark_room = false;
+         }
+         y_bound = horiz_y - (int)(((long)(next_ceilz - cur_viewz) * (long)wallh) / 256L);
+         if(y_bound > col_ytop)
+         {
+            col_ytop = y_bound;
+            if(col_ytop > (int)col_floor_cap[pixx])
+               col_floor_cap[pixx] = (short)col_ytop;
+         }
+         if(opt_floors && y_bound > col_uncov_top)
+         {
+            int top_end = (y_bound <= span_half_h) ? (y_bound - 1) : (span_half_h - 1);
+            PushUncovCeilSpan(pixx, col_uncov_top, top_end, CurCeilPlaneZ());
+            col_uncov_top = y_bound;
+         }
+      }
+      else if(!(cur_ceil_sky && next_sky))
       {
          if(next_ceilz < cur_ceilz)
          {
@@ -2494,7 +2529,7 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
 static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
 {
    short next_floorz, next_ceilz, cut_z;
-   boolean next_sky;
+   boolean next_sky, exit_arch_to_flat;
    long old_yint, bnd_y;
    int wallh, y_bound, wallpic, texture, u;
    byte *tex;
@@ -2507,8 +2542,11 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
    next_floorz = GetPointTileFloorZ(nx, ny, xintercept, bnd_y);
    next_ceilz = opt_high_ceil ? tileheight[nx][ny].ceilz : TILE_UNIT_HEIGHT;
    next_sky = opt_high_ceil && ((tileheight[nx][ny].flags & TH_SKY) != 0);
+   exit_arch_to_flat = (next_ceilz == cur_ceilz && !cur_ceil_sky && !next_sky &&
+                        opt_arc && !(tileheight[nx][ny].flags & TH_ARCH_CUTOUT) &&
+                        IsArchCutoutOnAxis(prev_x, prev_y, false));
 
-   if(next_ceilz != cur_ceilz || next_sky != cur_ceil_sky || next_floorz != cur_floorz)
+   if(next_ceilz != cur_ceilz || next_sky != cur_ceil_sky || next_floorz != cur_floorz || exit_arch_to_flat)
    {
       old_yint = yintercept;
       yintercept = bnd_y;
@@ -2517,7 +2555,39 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
 
       if(wallh <= 0) wallh = 800;
 
-      if(!(cur_ceil_sky && next_sky))
+      if(exit_arch_to_flat)
+      {
+         short top_z;
+         u = ((xintercept + texdelta) >> 10) & 63;
+         top_z = cur_ceilz + arch_offset[u];
+         if(top_z > next_ceilz)
+         {
+            wallpic = PickArchTextureHoriz(prev_x, prev_y);
+            texture = ((xintercept + texdelta) >> 4) & 0xfc0;
+            if(ytilestep != -1)
+               texture = 0xfc0 - texture;
+            tex = Pages + (wallpic << 12) + texture;
+            col_dark_room = IsCellDark(prev_x, prev_y);
+            col_skip_floor_span = true;
+            DrawWallSlice(pixx, next_ceilz, top_z, wallh, tex, col_ytop, col_ybot);
+            col_skip_floor_span = false;
+            col_dark_room = false;
+         }
+         y_bound = horiz_y - (int)(((long)(next_ceilz - cur_viewz) * (long)wallh) / 256L);
+         if(y_bound > col_ytop)
+         {
+            col_ytop = y_bound;
+            if(col_ytop > (int)col_floor_cap[pixx])
+               col_floor_cap[pixx] = (short)col_ytop;
+         }
+         if(opt_floors && y_bound > col_uncov_top)
+         {
+            int top_end = (y_bound <= span_half_h) ? (y_bound - 1) : (span_half_h - 1);
+            PushUncovCeilSpan(pixx, col_uncov_top, top_end, CurCeilPlaneZ());
+            col_uncov_top = y_bound;
+         }
+      }
+      else if(!(cur_ceil_sky && next_sky))
       {
          if(next_ceilz < cur_ceilz)
          {
@@ -6108,8 +6178,8 @@ passhoriz:
 static void UpdateHorizY (void)
 {
         horiz_y = (viewheight >> 1) + player_pitch + cam_auto_pitch;
-        if (horiz_y < 12) horiz_y = 12;
-        else if (horiz_y > viewheight - 12) horiz_y = viewheight - 12;
+        if (horiz_y < 8) horiz_y = 8;
+        else if (horiz_y > viewheight - 8) horiz_y = viewheight - 8;
 }
 
 void WallRefresh (void)

@@ -391,8 +391,8 @@ void PollMouseMove (void)
         {
                 int dp = (-mouseymove * (mouseadjustment + 2)) / 8;
                 player_pitch += (short)dp;
-                if (player_pitch > 56) player_pitch = 56;
-                else if (player_pitch < -56) player_pitch = -56;
+                if (player_pitch > 88) player_pitch = 88;
+                else if (player_pitch < -88) player_pitch = -88;
         }
         else
                 controly += mouseymove*20/(13-mouseadjustment);
