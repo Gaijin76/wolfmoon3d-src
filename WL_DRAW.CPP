@@ -1575,7 +1575,11 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
             if(wh1 <= 0) wh1 = 800;
             y1_scr = horiz_y - (int)(((long)(cur_ceilz - cur_viewz) * (long)wh1) / 256L);
             if(y1_scr > col_ytop)
+            {
                col_ytop = (y1_scr <= col_ybot + 1) ? y1_scr : col_ybot + 1;
+               if(col_ytop > (int)col_floor_cap[pixx])
+                  col_floor_cap[pixx] = (short)col_ytop;
+            }
          }
          return;
       }
@@ -1647,7 +1651,11 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
             if(z_v < cur_ceilz)
                DrawVaultSpan(y_v, wpic, v_tex, v_tex, cur_ceilz, z_v, vault_dark, CalcFogShadeLevel(wh));
             else
+            {
                col_ytop = (y_v <= col_ybot + 1) ? y_v : col_ybot + 1;
+               if(col_ytop > (int)col_floor_cap[pixx])
+                  col_floor_cap[pixx] = (short)col_ytop;
+            }
          }
          have_prev_y = true;
          prev_d = d_min;
@@ -1821,7 +1829,11 @@ static void DrawStairsSegment(int tx, int ty, long x0, long y0, long x1, long y1
 
          y_bound = horiz_y - (int)(((long)(z_high - cur_viewz) * (long)wallh) / 256L);
          if(y_bound - 1 < col_ybot)
+         {
             col_ybot = y_bound - 1;
+            if(col_ybot + 1 < (int)col_ceil_cap[pixx])
+               col_ceil_cap[pixx] = (short)(col_ybot + 1);
+         }
          if(opt_floors && y_bound - 1 < col_uncov_bot)
             col_uncov_bot = y_bound - 1;
          cur_floorz = z_high;
@@ -1859,7 +1871,11 @@ static void DrawStairsSegment(int tx, int ty, long x0, long y0, long x1, long y1
                col_uncov_bot = y_lip - 1;
          }
          if(y_lip - 1 < col_ybot)
+         {
             col_ybot = y_lip - 1;
+            if(col_ybot + 1 < (int)col_ceil_cap[pixx])
+               col_ceil_cap[pixx] = (short)(col_ybot + 1);
+         }
          cur_floorz = z_next;
          PushColPortalClip(pixx, wallh, col_ytop, col_ybot + 1);
          if(col_ytop > col_ybot)
@@ -2282,7 +2298,11 @@ static void ApplyFloorTransition(int nx, int ny, int prev_x, int prev_y, boolean
             col_uncov_bot = y_lip - 1;
       }
       if(y_lip - 1 < col_ybot)
+      {
          col_ybot = y_lip - 1;
+         if(col_ybot + 1 < (int)col_ceil_cap[pixx])
+            col_ceil_cap[pixx] = (short)(col_ybot + 1);
+      }
       cur_floorz = next_floorz;
       return;
    }
@@ -2359,7 +2379,11 @@ static void ApplyFloorTransition(int nx, int ny, int prev_x, int prev_y, boolean
 
       y_bound = horiz_y - (int)(((long)(next_floorz - cur_viewz) * (long)adj_wh) / 256L);
       if(y_bound - 1 < col_ybot)
+      {
          col_ybot = y_bound - 1;
+         if(col_ybot + 1 < (int)col_ceil_cap[pixx])
+            col_ceil_cap[pixx] = (short)(col_ybot + 1);
+      }
       if(opt_floors && y_bound - 1 < col_uncov_bot)
          col_uncov_bot = y_bound - 1;
       cur_floorz = next_floorz;
@@ -2422,7 +2446,11 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
 
             y_bound = horiz_y - (int)(((long)(cut_z - cur_viewz) * (long)wallh) / 256L);
             if(y_bound > col_ytop)
+            {
                col_ytop = y_bound;
+               if(col_ytop > (int)col_floor_cap[pixx])
+                  col_floor_cap[pixx] = (short)col_ytop;
+            }
             if(opt_floors && y_bound > col_uncov_top)
             {
                int top_end = (y_bound <= span_half_h) ? (y_bound - 1) : (span_half_h - 1);
@@ -2442,7 +2470,11 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
 
             y_bound = horiz_y - (int)(((long)(cut_z - cur_viewz) * (long)wallh) / 256L);
             if(y_bound > col_ytop)
+            {
                col_ytop = y_bound;
+               if(col_ytop > (int)col_floor_cap[pixx])
+                  col_floor_cap[pixx] = (short)col_ytop;
+            }
             if(opt_floors && y_bound > col_uncov_top)
             {
                int top_end = (y_bound <= span_half_h) ? (y_bound - 1) : (span_half_h - 1);
@@ -2515,7 +2547,11 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
 
             y_bound = horiz_y - (int)(((long)(cut_z - cur_viewz) * (long)wallh) / 256L);
             if(y_bound > col_ytop)
+            {
                col_ytop = y_bound;
+               if(col_ytop > (int)col_floor_cap[pixx])
+                  col_floor_cap[pixx] = (short)col_ytop;
+            }
             if(opt_floors && y_bound > col_uncov_top)
             {
                int top_end = (y_bound <= span_half_h) ? (y_bound - 1) : (span_half_h - 1);
@@ -2535,7 +2571,11 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
 
             y_bound = horiz_y - (int)(((long)(cut_z - cur_viewz) * (long)wallh) / 256L);
             if(y_bound > col_ytop)
+            {
                col_ytop = y_bound;
+               if(col_ytop > (int)col_floor_cap[pixx])
+                  col_floor_cap[pixx] = (short)col_ytop;
+            }
             if(opt_floors && y_bound > col_uncov_top)
             {
                int top_end = (y_bound <= span_half_h) ? (y_bound - 1) : (span_half_h - 1);

@@ -1410,12 +1410,50 @@ void    T_Attack (objtype *ob)
 
 //===========================================================================
 
+static long cam_cur_dist = 0;
+
+static boolean IsCamPosSafe (long x, long y, short base_z, short *min_ceil)
+{
+        static const long pad = 0x1800L;
+        int ix, iy;
+
+        for (ix = -1; ix <= 1; ix += 2)
+        {
+                for (iy = -1; iy <= 1; iy += 2)
+                {
+                        int tx = (int)((x + ix * pad) >> TILESHIFT);
+                        int ty = (int)((y + iy * pad) >> TILESHIFT);
+                        byte t;
+                        if (tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+                                return false;
+                        t = tilemap[tx][ty];
+                        if (t != 0)
+                        {
+                                if (!(t & 0x80) || doorposition[t & 0x7f] < 0x8000)
+                                        return false;
+                        }
+                        if (tileheight[tx][ty].floorz > base_z + 24)
+                                return false;
+                        if (!(tileheight[tx][ty].flags & TH_SKY))
+                        {
+                                short cz = tileheight[tx][ty].ceilz;
+                                if (cz < base_z + 48)
+                                        return false;
+                                if (cz < *min_ceil)
+                                        *min_ceil = cz;
+                        }
+                }
+        }
+        return true;
+}
+
 static void UpdateThirdPersonCamera (objtype *ob)
 {
         short dt = (short)(tics > 0 ? tics : 1);
         int tx = ob->tilex, ty = ob->tiley;
         boolean in_hall = false;
         short target_blend;
+        long smooth_b;
 
         if (opt_thirdperson && opt_high_ceil &&
             tx > 0 && tx < mapwidth - 1 && ty > 0 && ty < mapheight - 1 &&
@@ -1423,25 +1461,47 @@ static void UpdateThirdPersonCamera (objtype *ob)
         {
                 boolean ns_walls = (tilemap[tx][ty - 1] != 0 && tilemap[tx][ty + 1] != 0);
                 boolean ew_walls = (tilemap[tx - 1][ty] != 0 && tilemap[tx + 1][ty] != 0);
+                boolean sky = ((tileheight[tx][ty].flags & TH_SKY) != 0);
                 if (!ns_walls && !ew_walls &&
-                    ((tileheight[tx][ty].flags & TH_SKY) || tileheight[tx][ty].ceilz >= TILE_UNIT_HEIGHT * 2))
-                        in_hall = true;
+                    (sky || (tileheight[tx][ty].ceilz - ob->z >= 96)))
+                {
+                        boolean tight_adj = false;
+                        int dx_n, dy_n;
+                        for (dx_n = -1; dx_n <= 1 && !tight_adj; dx_n++)
+                        {
+                                for (dy_n = -1; dy_n <= 1; dy_n++)
+                                {
+                                        int ntx, nty;
+                                        if ((dx_n && dy_n) || (!dx_n && !dy_n))
+                                                continue;
+                                        ntx = tx + dx_n;
+                                        nty = ty + dy_n;
+                                        if (tilemap[ntx][nty] == 0 &&
+                                            !(tileheight[ntx][nty].flags & TH_SKY) &&
+                                            (tileheight[ntx][nty].ceilz - ob->z < 88))
+                                                tight_adj = true;
+                                }
+                        }
+                        if (!tight_adj)
+                                in_hall = true;
+                }
         }
 
         target_blend = in_hall ? 256 : 0;
         if (cam_blend < target_blend)
         {
-                cam_blend += (short)(16 * dt);
+                cam_blend += (short)(4 * dt);
                 if (cam_blend > target_blend) cam_blend = target_blend;
         }
         else if (cam_blend > target_blend)
         {
-                cam_blend -= (short)(24 * dt);
+                cam_blend -= (short)(6 * dt);
                 if (cam_blend < target_blend) cam_blend = target_blend;
         }
 
         if (cam_blend <= 0)
         {
+                cam_cur_dist = 0;
                 cam_eye_x = ob->x;
                 cam_eye_y = ob->y;
                 cam_eye_z = player_eye_z;
@@ -1449,53 +1509,51 @@ static void UpdateThirdPersonCamera (objtype *ob)
                 return;
         }
 
+        smooth_b = ((long)cam_blend * (long)cam_blend * (768L - 2L * (long)cam_blend)) >> 16;
+        if (smooth_b < 0) smooth_b = 0;
+        else if (smooth_b > 256) smooth_b = 256;
+
         {
                 fixed c = costable[ob->angle];
                 fixed s = sintable[ob->angle];
-                long max_back = (((TILEGLOBAL * 9L) / 16L) * (long)cam_blend) >> 8;
+                long max_cap = (TILEGLOBAL * 9L) / 16L;
+                long max_back = (max_cap * smooth_b) >> 8;
                 long safe_d = 0;
                 int i;
                 short target_z, cam_ceil = 256, eff_blend;
-                int cam_tx, cam_ty;
 
-                for (i = 1; i <= 8; i++)
+                for (i = 1; i <= 12; i++)
                 {
-                        long d = (max_back * i) >> 3;
+                        long d = (max_back * i) / 12;
                         long td = d + focallength;
-                        long vx = ob->x - FixedMul(td, c);
-                        long vy = ob->y + FixedMul(td, s);
-                        int vx_t = (int)(vx >> TILESHIFT);
-                        int vy_t = (int)(vy >> TILESHIFT);
-                        long cx = ob->x - FixedMul(d, c);
-                        long cy = ob->y + FixedMul(d, s);
-                        int cx_t = (int)(cx >> TILESHIFT);
-                        int cy_t = (int)(cy >> TILESHIFT);
-
-                        if (vx_t < 0 || vx_t >= mapwidth || vy_t < 0 || vy_t >= mapheight ||
-                            cx_t < 0 || cx_t >= mapwidth || cy_t < 0 || cy_t >= mapheight)
+                        long md = d + (focallength >> 1);
+                        short step_ceil = 256;
+                        if (!IsCamPosSafe(ob->x - FixedMul(d, c), ob->y + FixedMul(d, s), ob->z, &step_ceil))
                                 break;
-                        if (tilemap[vx_t][vy_t] != 0 || tilemap[cx_t][cy_t] != 0)
+                        if (!IsCamPosSafe(ob->x - FixedMul(md, c), ob->y + FixedMul(md, s), ob->z, &step_ceil))
                                 break;
-                        if (tileheight[cx_t][cy_t].floorz > ob->z + 24)
-                                break;
-                        if (!(tileheight[cx_t][cy_t].flags & TH_SKY) &&
-                            tileheight[cx_t][cy_t].ceilz < ob->z + 48)
+                        if (!IsCamPosSafe(ob->x - FixedMul(td, c), ob->y + FixedMul(td, s), ob->z, &step_ceil))
                                 break;
                         safe_d = d;
+                        cam_ceil = step_ceil;
                 }
 
-                cam_eye_x = ob->x - FixedMul(safe_d, c);
-                cam_eye_y = ob->y + FixedMul(safe_d, s);
-                cam_tx = (int)(cam_eye_x >> TILESHIFT);
-                cam_ty = (int)(cam_eye_y >> TILESHIFT);
-                if (cam_tx >= 0 && cam_tx < mapwidth && cam_ty >= 0 && cam_ty < mapheight &&
-                    !(tileheight[cam_tx][cam_ty].flags & TH_SKY))
-                        cam_ceil = tileheight[cam_tx][cam_ty].ceilz;
+                if (safe_d < cam_cur_dist)
+                        cam_cur_dist = safe_d;
+                else if (safe_d > cam_cur_dist)
+                {
+                        cam_cur_dist += (TILEGLOBAL / 48L) * (long)dt;
+                        if (cam_cur_dist > safe_d) cam_cur_dist = safe_d;
+                }
 
-                eff_blend = (max_back > 0) ? (short)((safe_d * cam_blend) / max_back) : 0;
+                cam_eye_x = ob->x - FixedMul(cam_cur_dist, c);
+                cam_eye_y = ob->y + FixedMul(cam_cur_dist, s);
+
+                eff_blend = (max_cap > 0) ? (short)((cam_cur_dist * 256L) / max_cap) : 0;
+                if (eff_blend > 256) eff_blend = 256;
                 target_z = player_eye_z + (short)((12L * eff_blend) >> 8);
-                if (target_z > cam_ceil - 12)
-                        target_z = cam_ceil - 12;
+                if (target_z > cam_ceil - 16)
+                        target_z = cam_ceil - 16;
                 if (target_z < player_eye_z)
                         target_z = player_eye_z;
                 cam_eye_z = target_z;
