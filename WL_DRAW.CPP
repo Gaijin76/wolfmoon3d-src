@@ -511,6 +511,7 @@ enum {
    DBG_ARCH_LUNETTE,
    DBG_ROOM_VAULT,
    DBG_STAIR,
+   DBG_SLOPE,
    DBG_FLOOR_0,
    DBG_FLOOR_LOW,
    DBG_FLOOR_HIGH,
@@ -1931,6 +1932,204 @@ static void DrawStairsSegment(int tx, int ty, long x0, long y0, long x1, long y1
    }
 }
 
+static void DrawSlopeSegment(int tx, int ty, long x0, long y0, long x1, long y1)
+{
+   byte sp;
+   int sdir, steps, k, area;
+   short base_z, z_off;
+   long dx, dy, dist0, dist1, ddist, step_x, step_y, step_dist, cur_x, cur_y, cur_dist;
+   byte *ftex;
+   boolean slope_dark;
+   int prev_y_s;
+   long prev_wx, prev_wy;
+
+   if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+      return;
+   if(col_ytop > col_ybot)
+      return;
+   sp = tileheight[tx][ty].special;
+   if(sp != CELL_SLOPE)
+      return;
+
+   sdir = (tileheight[tx][ty].flags >> 1) & 3;
+   z_off = (tileheight[tx][ty].flags & TH_SLOPE_UPPER) ? 32 : 0;
+   base_z = tileheight[tx][ty].floorz + z_off;
+   slope_dark = IsCellDark(tx, ty);
+
+   {
+      word atile = MAPSPOT(tx, ty, 0);
+      int ft;
+      area = (atile >= AREATILE && atile < AREATILE + NUMAREAS) ? (atile - AREATILE) : 0;
+      ft = area_floor_tex[area];
+      ftex = Pages + (ft << 12);
+   }
+
+   dx = x1 - x0;
+   dy = y1 - y0;
+   if(dx == 0 && dy == 0)
+      return;
+
+   dist0 = FixedMul(x0 - viewx, viewcos) - FixedMul(y0 - viewy, viewsin);
+   dist1 = FixedMul(x1 - viewx, viewcos) - FixedMul(y1 - viewy, viewsin);
+   ddist = dist1 - dist0;
+   steps = (dist0 < 131072L) ? 24 : 12;
+   step_x = dx / steps;
+   step_y = dy / steps;
+   step_dist = ddist / steps;
+
+   if(!fast_luts_built)
+      BuildFastMathLUTs();
+   else if(wh_lut_hn != heightnumerator)
+      BuildWhLUT();
+   if(opt_notex == 1 && !dbg_cols_built)
+      BuildDbgCols();
+   else if(opt_notex == 2 && !tex_avg_built)
+      BuildTexAvgColors();
+
+   cur_x = x0;
+   cur_y = y0;
+   cur_dist = dist0;
+   prev_y_s = viewheight + 100;
+   prev_wx = x0;
+   prev_wy = y0;
+
+   for(k = 0; k <= steps; k++, cur_x += step_x, cur_y += step_y, cur_dist += step_dist)
+   {
+      long sx = (k == steps) ? x1 : cur_x;
+      long sy = (k == steps) ? y1 : cur_y;
+      long sdist = (k == steps) ? dist1 : cur_dist;
+      long rx = sx - ((long)tx << TILESHIFT);
+      long ry = sy - ((long)ty << TILESHIFT);
+      long frac;
+      short z_s;
+      int wh, y_s;
+
+      if(rx < 0) rx = 0; else if(rx > 65536L) rx = 65536L;
+      if(ry < 0) ry = 0; else if(ry > 65536L) ry = 65536L;
+      if(sdir == 0)      frac = 65536L - ry;
+      else if(sdir == 1) frac = rx;
+      else if(sdir == 2) frac = ry;
+      else               frac = 65536L - rx;
+      z_s = base_z + (short)((frac * 32L) >> 16);
+
+      if(sdist < 1024L)
+      {
+         prev_y_s = horiz_y - (int)(((long)(z_s - cur_viewz) * 800L) / 256L);
+         prev_wx = sx;
+         prev_wy = sy;
+         if(k == steps)
+            cur_floorz = z_s;
+         continue;
+      }
+
+      {
+         unsigned long d9 = (unsigned long)(sdist >> 9);
+         wh = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
+         if(wh <= 0) wh = 800;
+      }
+      y_s = horiz_y - (int)(((long)(z_s - cur_viewz) * (long)wh) / 256L);
+
+      if(k == 0)
+      {
+         if(opt_floors && y_s <= col_uncov_bot)
+         {
+            int bot_beg = (y_s > span_half_h) ? y_s : span_half_h;
+            if(bot_beg <= col_uncov_bot)
+               PushUncovFloorSpan(pixx, bot_beg, col_uncov_bot, cur_floorz);
+            if(y_s - 1 < col_uncov_bot)
+               col_uncov_bot = y_s - 1;
+         }
+         if(y_s - 1 < col_ybot)
+         {
+            col_ybot = y_s - 1;
+            if(col_ybot + 1 < (int)col_ceil_cap[pixx])
+               col_ceil_cap[pixx] = (short)(col_ybot + 1);
+         }
+         prev_y_s = y_s;
+         prev_wx = sx;
+         prev_wy = sy;
+         if(col_ytop > col_ybot)
+            break;
+         continue;
+      }
+
+      if(y_s <= col_ybot)
+      {
+         int y_top = (y_s < col_ytop) ? col_ytop : y_s;
+         int y_bot = col_ybot;
+         int fog_s = CalcFogShadeLevel(wh);
+         byte *slut = NULL;
+         if(fog_s >= 0)
+         {
+            if(!wall_shade_built)
+               BuildWallShadeLUT();
+            slut = slope_dark ? dark_wall_shade_lut[fog_s] : wall_shade_lut[fog_s];
+         }
+         if(y_top <= y_bot)
+         {
+            byte *vmem = vbuf + y_bot * 80 + (pixx >> 2);
+            if(opt_notex == 1)
+            {
+               byte pcol = dbg_col[DBG_SLOPE];
+               int yy;
+               if(slut) pcol = slut[pcol];
+               else if(slope_dark) pcol = half_bright_lut[pcol];
+               for(yy = y_bot; yy >= y_top; yy--, vmem -= 80)
+                  *vmem = pcol;
+            }
+            else if(opt_notex == 2)
+            {
+               int ft = area_floor_tex[area];
+               byte pcol = (ft >= 0 && ft < 512) ? tex_avg_color[ft] : 0;
+               int yy;
+               if(slut) pcol = slut[pcol];
+               else if(slope_dark) pcol = half_bright_lut[pcol];
+               for(yy = y_bot; yy >= y_top; yy--, vmem -= 80)
+                  *vmem = pcol;
+            }
+            else
+            {
+               int span = prev_y_s - y_s;
+               long wx_step = 0, wy_step = 0;
+               long wx_fp = prev_wx, wy_fp = prev_wy;
+               int yy;
+               if(span > 0)
+               {
+                  wx_step = (sx - prev_wx) / span;
+                  wy_step = (sy - prev_wy) / span;
+                  if(prev_y_s > y_bot)
+                  {
+                     long skip = (long)(prev_y_s - y_bot);
+                     wx_fp += wx_step * skip;
+                     wy_fp += wy_step * skip;
+                  }
+               }
+               for(yy = y_bot; yy >= y_top; yy--, vmem -= 80, wx_fp += wx_step, wy_fp += wy_step)
+               {
+                  byte col = ftex[((wx_fp >> 4) & 0xfc0) + ((wy_fp >> 10) & 63)];
+                  if(slut) col = slut[col];
+                  else if(slope_dark) col = half_bright_lut[col];
+                  *vmem = col;
+               }
+            }
+            col_ybot = y_top - 1;
+            if(col_ybot < col_uncov_bot)
+               col_uncov_bot = col_ybot;
+            if(col_ybot + 1 < (int)col_ceil_cap[pixx])
+               col_ceil_cap[pixx] = (short)(col_ybot + 1);
+         }
+      }
+
+      prev_y_s = y_s;
+      prev_wx = sx;
+      prev_wy = sy;
+      cur_floorz = z_s;
+      PushColPortalClip(pixx, wh, col_ytop, col_ybot + 1);
+      if(col_ytop > col_ybot)
+         break;
+   }
+}
+
 static boolean IsArchSideSolid(int nx, int ny, short ref_ceilz)
 {
    byte t;
@@ -1976,6 +2175,14 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
          tileheight[tx][ty].ceilz >= TILE_UNIT_HEIGHT * 2)
          DrawRoomVault(tx, ty, x0, y0, x1, y1);
       DrawStairsSegment(tx, ty, x0, y0, x1, y1);
+      return;
+   }
+   if(tileheight[tx][ty].special == CELL_SLOPE)
+   {
+      if(opt_high_ceil && !(tileheight[tx][ty].flags & (TH_ARCH_CUTOUT | TH_SKY)) &&
+         tileheight[tx][ty].ceilz >= TILE_UNIT_HEIGHT * 2)
+         DrawRoomVault(tx, ty, x0, y0, x1, y1);
+      DrawSlopeSegment(tx, ty, x0, y0, x1, y1);
       return;
    }
    if(!opt_arc || !opt_high_ceil)
@@ -4093,6 +4300,7 @@ static void BuildDbgCols(void)
         dbg_col[DBG_ARCH_LUNETTE] = FindClosestPaletteColor(38, 12, 54);
         dbg_col[DBG_ROOM_VAULT]   = FindClosestPaletteColor(58, 32,  8);
         dbg_col[DBG_STAIR]        = FindClosestPaletteColor(56, 12, 12);
+        dbg_col[DBG_SLOPE]        = FindClosestPaletteColor(58, 20, 32);
         dbg_col[DBG_FLOOR_0]      = FindClosestPaletteColor(34, 34, 16);
         dbg_col[DBG_FLOOR_LOW]    = FindClosestPaletteColor(10, 32, 30);
         dbg_col[DBG_FLOOR_HIGH]   = FindClosestPaletteColor(48, 40, 24);

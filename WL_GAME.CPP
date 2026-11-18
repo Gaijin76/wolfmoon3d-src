@@ -212,7 +212,7 @@ static boolean IsFlatOpenPlat (int x, int y)
         if (tilemap[x][y] != 0)
                 return false;
         sp = tileheight[x][y].special;
-        return (sp != CELL_STAIR1_4 && sp != CELL_STAIR5_8);
+        return (sp != CELL_STAIR1_4 && sp != CELL_STAIR5_8 && sp != CELL_SLOPE);
 }
 
 static boolean IsPlatAnchor (int x, int y, short ref_fz)
@@ -230,6 +230,8 @@ static boolean IsPlatAnchor (int x, int y, short ref_fz)
                 top_z = tileheight[x][y].floorz + (TILE_UNIT_HEIGHT / 2);
         else if (sp == CELL_STAIR5_8)
                 top_z = tileheight[x][y].floorz + TILE_UNIT_HEIGHT;
+        else if (sp == CELL_SLOPE)
+                top_z = tileheight[x][y].floorz + ((tileheight[x][y].flags & TH_SLOPE_UPPER) ? TILE_UNIT_HEIGHT : (TILE_UNIT_HEIGHT / 2));
         else
                 top_z = tileheight[x][y].floorz;
         return (top_z >= ref_fz && tileheight[x][y].floorz <= ref_fz);
@@ -724,7 +726,7 @@ void InitTileHeights (void)
                                 }
                         }
                         area_dom_wall[a] = best_w;
-                        area_floor_tex[a] = horizwall[best_w];
+                        area_floor_tex[a] = horizwall[35];
                 }
         }
 
@@ -832,6 +834,18 @@ void InitTileHeights (void)
                                         tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~TH_DIR_MASK) | (((oid - 304) & 3) << 1));
                                         tilefillet[x][y] = 0;
                                 }
+                                else if (oid >= 308 && oid <= 311)
+                                {
+                                        tileheight[x][y].special = CELL_SLOPE;
+                                        tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~(TH_DIR_MASK | TH_SLOPE_UPPER)) | (((oid - 308) & 3) << 1));
+                                        tilefillet[x][y] = 0;
+                                }
+                                else if (oid >= 312 && oid <= 315)
+                                {
+                                        tileheight[x][y].special = CELL_SLOPE;
+                                        tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~TH_DIR_MASK) | (((oid - 312) & 3) << 1) | TH_SLOPE_UPPER);
+                                        tilefillet[x][y] = 0;
+                                }
                         }
                 }
         }
@@ -858,7 +872,7 @@ void InitTileHeights (void)
                                         int px = nx[d], py = ny[d];
                                         byte sp = tileheight[px][py].special;
                                         if (tilemap[px][py] != 0 ||
-                                            sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8 ||
+                                            sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8 || sp == CELL_SLOPE ||
                                             (tileheight[px][py].flags & TH_ARCH_CUTOUT) ||
                                             tileheight[px][py].floorz != ref_fz ||
                                             tileheight[px][py].ceilz != ref_cz)
@@ -932,6 +946,21 @@ short GetPointTileFloorZ (int tx, int ty, fixed wx, fixed wy)
         if (tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
                 return 0;
         sp = tileheight[tx][ty].special;
+        if (sp == CELL_SLOPE)
+        {
+                long rx = wx - ((long)tx << TILESHIFT);
+                long ry = wy - ((long)ty << TILESHIFT);
+                int sdir = (tileheight[tx][ty].flags >> 1) & 3;
+                long frac;
+                short z_off = (tileheight[tx][ty].flags & TH_SLOPE_UPPER) ? 32 : 0;
+                if (rx < 0) rx = 0; else if (rx > 65536L) rx = 65536L;
+                if (ry < 0) ry = 0; else if (ry > 65536L) ry = 65536L;
+                if (sdir == 0)      frac = 65536L - ry;
+                else if (sdir == 1) frac = rx;
+                else if (sdir == 2) frac = ry;
+                else                frac = 65536L - rx;
+                return tileheight[tx][ty].floorz + z_off + (short)((frac * 32L) >> 16);
+        }
         if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8)
         {
                 int ux = (int)((wx - ((long)tx << TILESHIFT)) >> 10);

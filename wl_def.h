@@ -997,8 +997,9 @@ extern  objtype         *actorat[MAPSIZE][MAPSIZE];
 // Variable per-tile floor/ceiling heights (64 = 1 standard tile)
 #define TILE_UNIT_HEIGHT 64
 #define TH_ARCH_CUTOUT   0x01   // semicircular arch cutout above 1-tile ceiling
-#define TH_DIR_MASK      0x06   // 2-bit stair ascent direction (0=N, 1=E, 2=S, 3=W)
+#define TH_DIR_MASK      0x06   // 2-bit stair/slope ascent direction (0=N, 1=E, 2=S, 3=W)
 #define TH_SKY           0x08   // open sky ceiling (renders parallax sky instead of flat roof)
+#define TH_SLOPE_UPPER   0x10   // upper half (+32..+64) of a 2-tile CELL_SLOPE ramp
 
 // Concave 90-degree corner fillet bitmask (per open room tile)
 #define FILLET_NW        0x01

@@ -857,7 +857,7 @@ boolean TryMove (objtype *ob)
 						short cz = opt_high_ceil ? ((tileheight[x][y].flags & TH_SKY) ? 1000 : tileheight[x][y].ceilz) : TILE_UNIT_HEIGHT;
 						if (opt_high_ceil && !(tileheight[x][y].flags & TH_SKY) && (tileheight[x][y].flags & TH_ARCH_CUTOUT))
 							cz += 32;
-						if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8)
+						if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8 || sp == CELL_SLOPE)
 						{
 							long cx = ob->x, cy = ob->y;
 							long tx0 = (long)x << TILESHIFT, ty0 = (long)y << TILESHIFT;
@@ -1717,7 +1717,7 @@ void    T_Player (objtype *ob)
                                 {
                                         byte sp = tileheight[tx][ty].special;
                                         short fz;
-                                        if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8)
+                                        if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8 || sp == CELL_SLOPE)
                                         {
                                                 long cx = ob->x, cy = ob->y;
                                                 long tx0 = (long)tx << TILESHIFT, ty0 = (long)ty << TILESHIFT;
