@@ -1050,7 +1050,7 @@ extern  boolean         opt_room_light;
 extern  boolean         opt_floors;
 extern  boolean         opt_high_ceil;
 extern  boolean         opt_subfloors;
-extern  boolean         opt_notex;
+extern  int             opt_notex;
 extern  boolean         opt_mouselook;
 extern  boolean         opt_thirdperson;
 extern  int             opt_vault;

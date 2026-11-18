@@ -787,6 +787,22 @@ void GetBonus (statobj_t *check)
 ===================
 */
 
+static long clip_ref_x = 0, clip_ref_y = 0;
+static boolean clip_has_ref = false;
+
+static long DistSqToTileRect (long px, long py, int tx, int ty)
+{
+        long x0 = (long)tx << TILESHIFT;
+        long y0 = (long)ty << TILESHIFT;
+        long x1 = x0 + 0xffffL;
+        long y1 = y0 + 0xffffL;
+        long dx = (px < x0) ? (x0 - px) : ((px > x1) ? (px - x1) : 0);
+        long dy = (py < y0) ? (y0 - py) : ((py > y1) ? (py - y1) : 0);
+        dx >>= 8;
+        dy >>= 8;
+        return dx * dx + dy * dy;
+}
+
 boolean TryMove (objtype *ob)
 {
         int                     xl,yl,xh,yh,x,y;
@@ -851,10 +867,18 @@ boolean TryMove (objtype *ob)
 						}
 						else
 							fz = tileheight[x][y].floorz;
-						if (fz - ob->z > MAX_STEP_UP)
+						if (fz - ob->z > MAX_STEP_UP || cz - fz < MIN_HEADROOM || cz - ob->z < MIN_HEADROOM)
+						{
+							if (clip_has_ref && ob == player)
+							{
+								long old_d2 = DistSqToTileRect(clip_ref_x, clip_ref_y, x, y);
+								long new_d2 = DistSqToTileRect(ob->x, ob->y, x, y);
+								long pad = (long)(PLAYERSIZE >> 8);
+								if (old_d2 <= pad * pad * 2L && new_d2 >= old_d2)
+									continue;
+							}
 							return false;
-						if (cz - fz < MIN_HEADROOM || cz - ob->z < MIN_HEADROOM)
-							return false;
+						}
 					}
 				}
 
@@ -906,16 +930,29 @@ void ClipMove (objtype *ob, long xmove, long ymove)
         basex = ob->x;
         basey = ob->y;
 
+        if (ob == player)
+        {
+                clip_ref_x = basex;
+                clip_ref_y = basey;
+                clip_has_ref = true;
+        }
+
         ob->x = basex+xmove;
         ob->y = basey+ymove;
         if (TryMove (ob))
+        {
+                clip_has_ref = false;
                 return;
+        }
 
 #ifndef REMDEBUG
         if (noclip && ob->x > 2*TILEGLOBAL && ob->y > 2*TILEGLOBAL
                         && ob->x < (((long)(mapwidth-1))<<TILESHIFT)
                         && ob->y < (((long)(mapheight-1))<<TILESHIFT) )
+        {
+                clip_has_ref = false;
                 return;         // walk through walls
+        }
 #endif
 
         if (!SD_SoundPlaying())
@@ -924,15 +961,22 @@ void ClipMove (objtype *ob, long xmove, long ymove)
         ob->x = basex+xmove;
         ob->y = basey;
         if (TryMove (ob))
+        {
+                clip_has_ref = false;
                 return;
+        }
 
         ob->x = basex;
         ob->y = basey+ymove;
         if (TryMove (ob))
+        {
+                clip_has_ref = false;
                 return;
+        }
 
         ob->x = basex;
         ob->y = basey;
+        clip_has_ref = false;
 }
 
 //==========================================================================
@@ -1644,10 +1688,11 @@ void    T_Player (objtype *ob)
                                         short fz;
                                         if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8)
                                         {
-                                                if (tx == ob->tilex && ty == ob->tiley)
-                                                        fz = GetPointTileFloorZ(tx, ty, ob->x, ob->y);
-                                                else
-                                                        continue;
+                                                long cx = ob->x, cy = ob->y;
+                                                long tx0 = (long)tx << TILESHIFT, ty0 = (long)ty << TILESHIFT;
+                                                if (cx < tx0) cx = tx0; else if (cx > tx0 + 0xffffL) cx = tx0 + 0xffffL;
+                                                if (cy < ty0) cy = ty0; else if (cy > ty0 + 0xffffL) cy = ty0 + 0xffffL;
+                                                fz = GetPointTileFloorZ(tx, ty, cx, cy);
                                         }
                                         else
                                                 fz = tileheight[tx][ty].floorz;

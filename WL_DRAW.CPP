@@ -491,7 +491,7 @@ boolean opt_room_light = true;
 boolean opt_floors = true;
 boolean opt_high_ceil = true;
 boolean opt_subfloors = true;
-boolean opt_notex = false;
+int opt_notex = 0;
 boolean opt_mouselook = false;
 boolean opt_thirdperson = true;
 short   player_pitch = 0;
@@ -500,6 +500,30 @@ long    cam_eye_x = 0, cam_eye_y = 0;
 short   cam_eye_z = 32;
 short   cam_auto_pitch = 0;
 int opt_vault = 1;
+
+enum {
+   DBG_WALL_N = 0,
+   DBG_WALL_S,
+   DBG_WALL_W,
+   DBG_WALL_E,
+   DBG_EDGE_CURVE,
+   DBG_ARCH_VAULT,
+   DBG_ARCH_LUNETTE,
+   DBG_ROOM_VAULT,
+   DBG_STAIR,
+   DBG_FLOOR_0,
+   DBG_FLOOR_LOW,
+   DBG_FLOOR_HIGH,
+   DBG_CEIL_1,
+   DBG_CEIL_2,
+   DBG_SKY,
+   DBG_DOOR,
+   DBG_COL_CNT
+};
+static byte dbg_col[DBG_COL_CNT];
+static boolean dbg_cols_built = false;
+static int col_dbg_face = -1;
+static void BuildDbgCols(void);
 
 #define SKY_PLANE_Z 30000
 
@@ -1015,7 +1039,20 @@ static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int y
    prev_z = -1;
    col = 0;
 
-   if(opt_notex)
+   if(opt_notex == 1)
+   {
+      int cnt = y_cur - y_start + 1;
+      byte dc;
+      if(!dbg_cols_built) BuildDbgCols();
+      dc = dbg_col[(col_dbg_face >= 0 && col_dbg_face < DBG_COL_CNT) ? col_dbg_face : DBG_WALL_N];
+      col = SampleWallTex(&dc, 0, NULL, 0, slut, false);
+      while(cnt-- > 0)
+      {
+         *vmem = col;
+         vmem -= 80;
+      }
+   }
+   else if(opt_notex)
    {
       byte c1 = LookupTexAvgColor(tex);
       byte c2 = (col_blend_tex && col_blend_level > 0) ? LookupTexAvgColor(col_blend_tex) : c1;
@@ -1139,8 +1176,16 @@ static void DrawVaultSpan(int y_target, int wpic, int v0, int v1, int z0, int z1
       if(cnt > 0)
       {
          byte pcol;
-         if(!tex_avg_built) BuildTexAvgColors();
-         pcol = (wpic < 512) ? tex_avg_color[wpic] : 0;
+         if(opt_notex == 1)
+         {
+            if(!dbg_cols_built) BuildDbgCols();
+            pcol = dbg_col[DBG_ROOM_VAULT];
+         }
+         else
+         {
+            if(!tex_avg_built) BuildTexAvgColors();
+            pcol = (wpic < 512) ? tex_avg_color[wpic] : 0;
+         }
          if(slut) pcol = slut[pcol];
          else if(vault_dark) pcol = half_bright_lut[pcol];
          MarkColDrawnSpan(pixx, col_ytop, y_end);
@@ -1822,7 +1867,9 @@ static void DrawStairsSegment(int tx, int ty, long x0, long y0, long x1, long y1
          col_dark_room = IsCellDark(tx, ty);
          col_shade_level = 1;
          col_skip_ceil_span = true;
+         col_dbg_face = DBG_STAIR;
          DrawWallSlice(pixx, z_low, z_high, wallh, tex, col_ytop, col_ybot);
+         col_dbg_face = -1;
          col_skip_ceil_span = false;
          col_shade_level = -1;
          col_dark_room = false;
@@ -2054,8 +2101,16 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
                if(cnt > 0)
                {
                   byte pcol;
-                  if(!tex_avg_built) BuildTexAvgColors();
-                  pcol = (wpic >= 0 && wpic < 512) ? tex_avg_color[wpic] : 0;
+                  if(opt_notex == 1)
+                  {
+                     if(!dbg_cols_built) BuildDbgCols();
+                     pcol = dbg_col[DBG_ARCH_VAULT];
+                  }
+                  else
+                  {
+                     if(!tex_avg_built) BuildTexAvgColors();
+                     pcol = (wpic >= 0 && wpic < 512) ? tex_avg_color[wpic] : 0;
+                  }
                   if(slut) pcol = slut[pcol];
                   else if(vault_dark) pcol = half_bright_lut[pcol];
                   MarkColDrawnSpan(pixx, col_ytop, y_end);
@@ -2371,7 +2426,9 @@ static void ApplyFloorTransition(int nx, int ny, int prev_x, int prev_y, boolean
       tex = Pages + (wallpic << 12) + texture;
       col_dark_room = IsCellDark(prev_x, prev_y);
       col_skip_ceil_span = true;
+      col_dbg_face = (col_blend_level > 0) ? DBG_EDGE_CURVE : DBG_FLOOR_HIGH;
       DrawWallSlice(pixx, cur_floorz, next_floorz, adj_wh, tex, col_ytop, col_ybot);
+      col_dbg_face = -1;
       col_skip_ceil_span = false;
       col_dark_room = false;
       col_blend_level = 0;
@@ -2433,7 +2490,9 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
             tex = Pages + (wallpic << 12) + texture;
             col_dark_room = IsCellDark(prev_x, prev_y);
             col_skip_floor_span = true;
+            col_dbg_face = DBG_ARCH_LUNETTE;
             DrawWallSlice(pixx, next_ceilz, top_z, wallh, tex, col_ytop, col_ybot);
+            col_dbg_face = -1;
             col_skip_floor_span = false;
             col_dark_room = false;
          }
@@ -2475,7 +2534,9 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
             tex = Pages + (wallpic << 12) + texture;
             col_dark_room = IsCellDark(prev_x, prev_y);
             col_skip_floor_span = true;
+            col_dbg_face = DBG_ARCH_LUNETTE;
             DrawWallSlice(pixx, cut_z, cur_ceilz, wallh, tex, col_ytop, col_ybot);
+            col_dbg_face = -1;
             col_skip_floor_span = false;
             col_dark_room = false;
 
@@ -2569,7 +2630,9 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
             tex = Pages + (wallpic << 12) + texture;
             col_dark_room = IsCellDark(prev_x, prev_y);
             col_skip_floor_span = true;
+            col_dbg_face = DBG_ARCH_LUNETTE;
             DrawWallSlice(pixx, next_ceilz, top_z, wallh, tex, col_ytop, col_ybot);
+            col_dbg_face = -1;
             col_skip_floor_span = false;
             col_dark_room = false;
          }
@@ -2611,7 +2674,9 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
             tex = Pages + (wallpic << 12) + texture;
             col_dark_room = IsCellDark(prev_x, prev_y);
             col_skip_floor_span = true;
+            col_dbg_face = DBG_ARCH_LUNETTE;
             DrawWallSlice(pixx, cut_z, cur_ceilz, wallh, tex, col_ytop, col_ybot);
+            col_dbg_face = -1;
             col_skip_floor_span = false;
             col_dark_room = false;
 
@@ -3318,7 +3383,17 @@ void HitVertWall (void)
                         }
                 }
                 col_dark_room = IsCellDark(tx, ty);
+                if (col_blend_level > 0 || pillar_other_pic >= 0 ||
+                    (tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight &&
+                     (tileheight[tx][ty].special == CELL_FULL90 ||
+                      tileheight[tx][ty].special == CELL_FILL90 ||
+                      tileheight[tx][ty].special == CELL_FILL180 ||
+                      tileheight[tx][ty].special == CELL_QUARTERCOL)))
+                        col_dbg_face = DBG_EDGE_CURVE;
+                else
+                        col_dbg_face = (xtilestep == -1) ? DBG_WALL_E : DBG_WALL_W;
                 DrawWallSlice(pixx, cur_floorz, wall_top, wh, Pages+(wallpic<<12)+texture, col_ytop, col_ybot);
+                col_dbg_face = -1;
                 col_dark_room = false;
                 col_shade_level = -1;
                 col_blend_level = 0;
@@ -3474,7 +3549,17 @@ void HitHorizWall (void)
                         }
                 }
                 col_dark_room = IsCellDark(tx, ty);
+                if (col_blend_level > 0 || pillar_other_pic >= 0 ||
+                    (tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight &&
+                     (tileheight[tx][ty].special == CELL_FULL90 ||
+                      tileheight[tx][ty].special == CELL_FILL90 ||
+                      tileheight[tx][ty].special == CELL_FILL180 ||
+                      tileheight[tx][ty].special == CELL_QUARTERCOL)))
+                        col_dbg_face = DBG_EDGE_CURVE;
+                else
+                        col_dbg_face = (ytilestep == -1) ? DBG_WALL_S : DBG_WALL_N;
                 DrawWallSlice(pixx, cur_floorz, wall_top, wh, Pages+(wallpic<<12)+texture, col_ytop, col_ybot);
+                col_dbg_face = -1;
                 col_dark_room = false;
                 col_shade_level = -1;
                 col_blend_level = 0;
@@ -3955,6 +4040,27 @@ static byte FindClosestPaletteColor(int r, int g, int b)
                 }
         }
         return best;
+}
+
+static void BuildDbgCols(void)
+{
+        dbg_col[DBG_WALL_N]       = FindClosestPaletteColor(10, 48, 56);
+        dbg_col[DBG_WALL_S]       = FindClosestPaletteColor(14, 24, 58);
+        dbg_col[DBG_WALL_W]       = FindClosestPaletteColor(14, 54, 18);
+        dbg_col[DBG_WALL_E]       = FindClosestPaletteColor( 8, 38, 22);
+        dbg_col[DBG_EDGE_CURVE]   = FindClosestPaletteColor(58, 52, 12);
+        dbg_col[DBG_ARCH_VAULT]   = FindClosestPaletteColor(54, 16, 48);
+        dbg_col[DBG_ARCH_LUNETTE] = FindClosestPaletteColor(38, 12, 54);
+        dbg_col[DBG_ROOM_VAULT]   = FindClosestPaletteColor(58, 32,  8);
+        dbg_col[DBG_STAIR]        = FindClosestPaletteColor(56, 12, 12);
+        dbg_col[DBG_FLOOR_0]      = FindClosestPaletteColor(34, 34, 16);
+        dbg_col[DBG_FLOOR_LOW]    = FindClosestPaletteColor(10, 32, 30);
+        dbg_col[DBG_FLOOR_HIGH]   = FindClosestPaletteColor(48, 40, 24);
+        dbg_col[DBG_CEIL_1]       = FindClosestPaletteColor(22, 30, 46);
+        dbg_col[DBG_CEIL_2]       = FindClosestPaletteColor(18, 18, 40);
+        dbg_col[DBG_SKY]          = FindClosestPaletteColor( 4,  8, 24);
+        dbg_col[DBG_DOOR]         = FindClosestPaletteColor(44, 18, 10);
+        dbg_cols_built = true;
 }
 
 #define SKY_W 512
@@ -4459,7 +4565,9 @@ static void DrawSolidPlaneSpan(byte *dst, int count, long wx, long wy,
 #ifdef USE_ASM
 #define EMIT_PLANE_SPAN(dst_ptr, span_len, wx_val, wy_val) \
         do { \
-                if (opt_notex) \
+                if (opt_notex == 1) \
+                        memset((dst_ptr), cur_slut ? cur_slut[plane_dbg_col] : plane_dbg_col, (span_len)); \
+                else if (opt_notex) \
                         DrawSolidPlaneSpan((dst_ptr), (span_len), (wx_val), (wy_val), step4_x, step4_y, \
                                            area_avg, area_dark, lit_slut, dark_slut, \
                                            area_avg[def_area], cur_slut); \
@@ -4472,7 +4580,9 @@ static void DrawSolidPlaneSpan(byte *dst, int count, long wx, long wy,
 #else
 #define EMIT_PLANE_SPAN(dst_ptr, span_len, wx_val, wy_val) \
         do { \
-                if (opt_notex) \
+                if (opt_notex == 1) \
+                        memset((dst_ptr), cur_slut ? cur_slut[plane_dbg_col] : plane_dbg_col, (span_len)); \
+                else if (opt_notex) \
                         DrawSolidPlaneSpan((dst_ptr), (span_len), (wx_val), (wy_val), step4_x, step4_y, \
                                            area_avg, area_dark, lit_slut, dark_slut, \
                                            area_avg[def_area], cur_slut); \
@@ -4497,6 +4607,7 @@ static void DrawTexturedFloor(void)
         byte area_dark[NUMAREAS];
         long base_x_off_fp;
         boolean any_sky = false;
+        byte plane_dbg_col = 0;
         PROF_SCOPE(PROF_TEX_PLANES);
 
         if (!opt_floors)
@@ -4509,7 +4620,9 @@ static void DrawTexturedFloor(void)
             plane_lut_opt != opt_planes)
                 BuildPlaneRowLUT();
 
-        if (opt_notex && !tex_avg_built)
+        if (opt_notex == 1 && !dbg_cols_built)
+                BuildDbgCols();
+        else if (opt_notex == 2 && !tex_avg_built)
                 BuildTexAvgColors();
 
         if (player && player->areanumber < NUMAREAS)
@@ -4612,8 +4725,18 @@ static void DrawTexturedFloor(void)
                         int ci_req = multi_ci ? c_idx : -1;
                         if (max_cy < 0 || (!is_sky && dz <= 0))
                                 continue;
+                        if (opt_notex == 1)
+                        {
+                                if (is_sky)
+                                        plane_dbg_col = dbg_col[DBG_SKY];
+                                else if (frame_ceil_z[c_idx] <= TILE_UNIT_HEIGHT)
+                                        plane_dbg_col = dbg_col[DBG_CEIL_1];
+                                else
+                                        plane_dbg_col = dbg_col[DBG_CEIL_2];
+                        }
                         if (is_sky)
                         {
+                                byte s_dbg = (opt_notex == 1) ? dbg_col[DBG_SKY] : sky_flat_col;
                                 for (y = 0; y <= max_cy; y++)
                                 {
                                         byte *dst = vbuf + y * 80;
@@ -4626,7 +4749,7 @@ static void DrawTexturedFloor(void)
                                         if (!multi_ci && y < span_min_ceil_cov_y)
                                         {
                                                 if (opt_notex)
-                                                        memset(dst, sky_flat_col, row_bytes);
+                                                        memset(dst, s_dbg, row_bytes);
                                                 else
                                                 {
                                                         byte *sdst = dst;
@@ -4658,7 +4781,7 @@ static void DrawTexturedFloor(void)
                                                         }
                                                         len = xcur - x0;
                                                         if (opt_notex)
-                                                                memset(dst + x0, sky_flat_col, len);
+                                                                memset(dst + x0, s_dbg, len);
                                                         else
                                                         {
                                                                 byte *sdst = dst + x0;
@@ -4735,6 +4858,11 @@ static void DrawTexturedFloor(void)
                         int fi_req = multi_fi ? f_idx : -1;
                         if (max_fy < min_fy || dz <= 0)
                                 continue;
+                        if (opt_notex == 1)
+                        {
+                                short fz = frame_floor_z[f_idx];
+                                plane_dbg_col = dbg_col[(fz < 0) ? DBG_FLOOR_LOW : ((fz > 0) ? DBG_FLOOR_HIGH : DBG_FLOOR_0)];
+                        }
                         for (y = min_fy; y <= max_fy; y++)
                         {
                                 long wx = row_fwx0[f_idx][y];
@@ -5107,6 +5235,17 @@ typedef struct
 visobj_t        vislist[MAXVISABLE];
 visobj_t *visptr,*visstep,*farthest;
 
+static boolean IsCamHeroVisible (void)
+{
+        long dx = cam_eye_x - player->x;
+        long dy = cam_eye_y - player->y;
+        if (cam_blend <= 64)
+                return false;
+        if (dx < 0) dx = -dx;
+        if (dy < 0) dy = -dy;
+        return (dx > 0x2000L || dy > 0x2000L);
+}
+
 void DrawScaleds (void)
 {
         int             i,least,numvisable,height;
@@ -5215,7 +5354,7 @@ void DrawScaleds (void)
                         obj->flags &= ~FL_VISABLE;
         }
 
-        if (cam_blend > 64)
+        if (IsCamHeroVisible ())
         {
                 TransformActor (player);
                 if (player->viewheight > 0 && visptr < &vislist[MAXVISABLE-1])
@@ -5298,7 +5437,7 @@ void DrawPlayerWeapon (void)
 {
         int     shapenum;
 
-        if (cam_blend > 64)
+        if (IsCamHeroVisible ())
                 return;
 
 #ifndef SPEAR
@@ -5422,12 +5561,19 @@ void AsmRefresh()
         col_ceil_cap[pixx] = (short)span_half_h;
         col_floor_cap[pixx] = (short)span_half_h;
 
+        cur_viewz  = (cam_blend > 0) ? cam_eye_z : player_eye_z;
         if (focaltx >= 0 && focaltx < mapwidth && focalty >= 0 && focalty < mapheight &&
             (tilemap[focaltx][focalty] == 0 || (tilemap[focaltx][focalty] & 0x80)))
         {
             cur_floorz = GetPointTileFloorZ(focaltx, focalty, viewx, viewy);
             cur_ceilz  = opt_high_ceil ? tileheight[focaltx][focalty].ceilz : TILE_UNIT_HEIGHT;
             cur_ceil_sky = opt_high_ceil && ((tileheight[focaltx][focalty].flags & TH_SKY) != 0);
+            if (cur_floorz >= cur_viewz - 2)
+            {
+                cur_floorz = GetPointTileFloorZ(viewtx, viewty, (cam_blend > 0) ? cam_eye_x : player->x, (cam_blend > 0) ? cam_eye_y : player->y);
+                cur_ceilz  = opt_high_ceil ? tileheight[viewtx][viewty].ceilz : TILE_UNIT_HEIGHT;
+                cur_ceil_sky = opt_high_ceil && ((tileheight[viewtx][viewty].flags & TH_SKY) != 0);
+            }
         }
         else
         {
@@ -5435,7 +5581,6 @@ void AsmRefresh()
             cur_ceilz  = opt_high_ceil ? tileheight[viewtx][viewty].ceilz : TILE_UNIT_HEIGHT;
             cur_ceil_sky = opt_high_ceil && ((tileheight[viewtx][viewty].flags & TH_SKY) != 0);
         }
-        cur_viewz  = (cam_blend > 0) ? cam_eye_z : player_eye_z;
         arch_niche_ceilz = 0;
         arch_niche_dir = 0;
         col_ytop   = 0;
@@ -6186,6 +6331,8 @@ void WallRefresh (void)
 {
         long cx = (cam_blend > 0) ? cam_eye_x : player->x;
         long cy = (cam_blend > 0) ? cam_eye_y : player->y;
+        short ez = (cam_blend > 0) ? cam_eye_z : player_eye_z;
+        int k;
 
         UpdateHorizY ();
 //
@@ -6195,8 +6342,30 @@ void WallRefresh (void)
         midangle = viewangle*(FINEANGLES/ANGLES);
         viewsin = sintable[viewangle];
         viewcos = costable[viewangle];
-        viewx = cx - FixedMul(focallength,viewcos);
-        viewy = cy + FixedMul(focallength,viewsin);
+        viewx = cx;
+        viewy = cy;
+        for (k = 8; k >= 0; k--)
+        {
+                long fd = (focallength * (long)k) >> 3;
+                long txp = cx - FixedMul(fd, viewcos);
+                long typ = cy + FixedMul(fd, viewsin);
+                int ftx = (int)(txp >> TILESHIFT);
+                int fty = (int)(typ >> TILESHIFT);
+                boolean ok = (ftx >= 0 && ftx < mapwidth && fty >= 0 && fty < mapheight &&
+                              (tilemap[ftx][fty] == 0 || (tilemap[ftx][fty] & 0x80)));
+                if (ok && GetPointTileFloorZ(ftx, fty, txp, typ) >= ez - 4)
+                        ok = false;
+                if (ok && !(tileheight[ftx][fty].flags & TH_SKY) &&
+                    tileheight[ftx][fty].ceilz <= ez &&
+                    !(tileheight[ftx][fty].flags & TH_ARCH_CUTOUT))
+                        ok = false;
+                if (ok)
+                {
+                        viewx = txp;
+                        viewy = typ;
+                        break;
+                }
+        }
 
         focaltx = (short)(viewx>>TILESHIFT);
         focalty = (short)(viewy>>TILESHIFT);
