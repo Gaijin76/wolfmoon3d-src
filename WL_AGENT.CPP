@@ -1452,7 +1452,7 @@ static void UpdateThirdPersonCamera (objtype *ob)
         {
                 fixed c = costable[ob->angle];
                 fixed s = sintable[ob->angle];
-                long max_back = (((TILEGLOBAL * 3L) / 4L) * (long)cam_blend) >> 8;
+                long max_back = (((TILEGLOBAL * 9L) / 16L) * (long)cam_blend) >> 8;
                 long safe_d = 0;
                 int i;
                 short target_z, cam_ceil = 256, eff_blend;
@@ -1493,13 +1493,13 @@ static void UpdateThirdPersonCamera (objtype *ob)
                         cam_ceil = tileheight[cam_tx][cam_ty].ceilz;
 
                 eff_blend = (max_back > 0) ? (short)((safe_d * cam_blend) / max_back) : 0;
-                target_z = player_eye_z + (short)((36L * eff_blend) >> 8);
+                target_z = player_eye_z + (short)((12L * eff_blend) >> 8);
                 if (target_z > cam_ceil - 12)
                         target_z = cam_ceil - 12;
                 if (target_z < player_eye_z)
                         target_z = player_eye_z;
                 cam_eye_z = target_z;
-                cam_auto_pitch = (short)((-18L * eff_blend) >> 8);
+                cam_auto_pitch = (short)((-6L * eff_blend) >> 8);
         }
 }
 
