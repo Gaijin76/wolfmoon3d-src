@@ -2450,7 +2450,7 @@ static void ApplyFloorTransition(int nx, int ny, int prev_x, int prev_y, boolean
 static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
 {
    short next_floorz, next_ceilz, cut_z;
-   boolean next_sky, exit_arch_to_flat;
+   boolean next_sky, exit_arch_to_flat, enter_flat_to_arch;
    long old_xint, bnd_x;
    int wallh, y_bound, wallpic, texture, u;
    byte *tex;
@@ -2466,8 +2466,12 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
    exit_arch_to_flat = (next_ceilz == cur_ceilz && !cur_ceil_sky && !next_sky &&
                         opt_arc && !(tileheight[nx][ny].flags & TH_ARCH_CUTOUT) &&
                         IsArchCutoutOnAxis(prev_x, prev_y, true));
+   enter_flat_to_arch = (next_ceilz == cur_ceilz && !cur_ceil_sky && !next_sky &&
+                         opt_arc && !(tileheight[prev_x][prev_y].flags & TH_ARCH_CUTOUT) &&
+                         IsArchCutoutOnAxis(nx, ny, true));
 
-   if(next_ceilz != cur_ceilz || next_sky != cur_ceil_sky || next_floorz != cur_floorz || exit_arch_to_flat)
+   if(next_ceilz != cur_ceilz || next_sky != cur_ceil_sky || next_floorz != cur_floorz ||
+      exit_arch_to_flat || enter_flat_to_arch)
    {
       old_xint = xintercept;
       xintercept = bnd_x;
@@ -2483,7 +2487,7 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
          top_z = cur_ceilz + arch_offset[u];
          if(top_z > next_ceilz)
          {
-            wallpic = PickArchTextureVert(prev_x, prev_y);
+            wallpic = (cur_ceilz == TILE_UNIT_HEIGHT) ? vertwall[12] : PickArchTextureVert(prev_x, prev_y);
             texture = ((yintercept + texdelta) >> 4) & 0xfc0;
             if(xtilestep == -1)
                texture = 0xfc0 - texture;
@@ -2497,6 +2501,22 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
             col_dark_room = false;
          }
          y_bound = horiz_y - (int)(((long)(next_ceilz - cur_viewz) * (long)wallh) / 256L);
+         if(y_bound > col_ytop)
+         {
+            col_ytop = y_bound;
+            if(col_ytop > (int)col_floor_cap[pixx])
+               col_floor_cap[pixx] = (short)col_ytop;
+         }
+         if(opt_floors && y_bound > col_uncov_top)
+         {
+            int top_end = (y_bound <= span_half_h) ? (y_bound - 1) : (span_half_h - 1);
+            PushUncovCeilSpan(pixx, col_uncov_top, top_end, CurCeilPlaneZ());
+            col_uncov_top = y_bound;
+         }
+      }
+      else if(enter_flat_to_arch)
+      {
+         y_bound = horiz_y - (int)(((long)(cur_ceilz - cur_viewz) * (long)wallh) / 256L);
          if(y_bound > col_ytop)
          {
             col_ytop = y_bound;
@@ -2590,7 +2610,7 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
 static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
 {
    short next_floorz, next_ceilz, cut_z;
-   boolean next_sky, exit_arch_to_flat;
+   boolean next_sky, exit_arch_to_flat, enter_flat_to_arch;
    long old_yint, bnd_y;
    int wallh, y_bound, wallpic, texture, u;
    byte *tex;
@@ -2606,8 +2626,12 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
    exit_arch_to_flat = (next_ceilz == cur_ceilz && !cur_ceil_sky && !next_sky &&
                         opt_arc && !(tileheight[nx][ny].flags & TH_ARCH_CUTOUT) &&
                         IsArchCutoutOnAxis(prev_x, prev_y, false));
+   enter_flat_to_arch = (next_ceilz == cur_ceilz && !cur_ceil_sky && !next_sky &&
+                         opt_arc && !(tileheight[prev_x][prev_y].flags & TH_ARCH_CUTOUT) &&
+                         IsArchCutoutOnAxis(nx, ny, false));
 
-   if(next_ceilz != cur_ceilz || next_sky != cur_ceil_sky || next_floorz != cur_floorz || exit_arch_to_flat)
+   if(next_ceilz != cur_ceilz || next_sky != cur_ceil_sky || next_floorz != cur_floorz ||
+      exit_arch_to_flat || enter_flat_to_arch)
    {
       old_yint = yintercept;
       yintercept = bnd_y;
@@ -2623,7 +2647,7 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
          top_z = cur_ceilz + arch_offset[u];
          if(top_z > next_ceilz)
          {
-            wallpic = PickArchTextureHoriz(prev_x, prev_y);
+            wallpic = (cur_ceilz == TILE_UNIT_HEIGHT) ? horizwall[12] : PickArchTextureHoriz(prev_x, prev_y);
             texture = ((xintercept + texdelta) >> 4) & 0xfc0;
             if(ytilestep != -1)
                texture = 0xfc0 - texture;
@@ -2637,6 +2661,22 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
             col_dark_room = false;
          }
          y_bound = horiz_y - (int)(((long)(next_ceilz - cur_viewz) * (long)wallh) / 256L);
+         if(y_bound > col_ytop)
+         {
+            col_ytop = y_bound;
+            if(col_ytop > (int)col_floor_cap[pixx])
+               col_floor_cap[pixx] = (short)col_ytop;
+         }
+         if(opt_floors && y_bound > col_uncov_top)
+         {
+            int top_end = (y_bound <= span_half_h) ? (y_bound - 1) : (span_half_h - 1);
+            PushUncovCeilSpan(pixx, col_uncov_top, top_end, CurCeilPlaneZ());
+            col_uncov_top = y_bound;
+         }
+      }
+      else if(enter_flat_to_arch)
+      {
+         y_bound = horiz_y - (int)(((long)(cur_ceilz - cur_viewz) * (long)wallh) / 256L);
          if(y_bound > col_ytop)
          {
             col_ytop = y_bound;

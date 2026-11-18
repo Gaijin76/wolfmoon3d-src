@@ -1456,32 +1456,45 @@ void    T_Attack (objtype *ob)
 
 static long cam_cur_dist = 0;
 
-static boolean IsCamPosSafe (long x, long y, short base_z, short *min_ceil)
+static boolean IsCamPosSafe (long x, long y, short eye_z, short *min_ceil, short *max_floor, boolean *hit_wall)
 {
         static const long pad = 0x1800L;
         int ix, iy;
 
+        *hit_wall = false;
         for (ix = -1; ix <= 1; ix += 2)
         {
                 for (iy = -1; iy <= 1; iy += 2)
                 {
-                        int tx = (int)((x + ix * pad) >> TILESHIFT);
-                        int ty = (int)((y + iy * pad) >> TILESHIFT);
+                        long sx = x + ix * pad;
+                        long sy = y + iy * pad;
+                        int tx = (int)(sx >> TILESHIFT);
+                        int ty = (int)(sy >> TILESHIFT);
                         byte t;
+                        short fz;
                         if (tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+                        {
+                                *hit_wall = true;
                                 return false;
+                        }
                         t = tilemap[tx][ty];
                         if (t != 0)
                         {
                                 if (!(t & 0x80) || doorposition[t & 0x7f] < 0x8000)
+                                {
+                                        *hit_wall = true;
                                         return false;
+                                }
                         }
-                        if (tileheight[tx][ty].floorz > base_z + 24)
+                        fz = GetPointTileFloorZ(tx, ty, sx, sy);
+                        if (fz > eye_z + 16)
                                 return false;
+                        if (fz > *max_floor)
+                                *max_floor = fz;
                         if (!(tileheight[tx][ty].flags & TH_SKY))
                         {
                                 short cz = tileheight[tx][ty].ceilz;
-                                if (cz < base_z + 48)
+                                if (cz < eye_z + 16 || cz < *max_floor + 24)
                                         return false;
                                 if (cz < *min_ceil)
                                         *min_ceil = cz;
@@ -1587,28 +1600,44 @@ static void UpdateThirdPersonCamera (objtype *ob)
                 fixed s = sintable[ob->angle];
                 long max_cap = (TILEGLOBAL * 9L) / 16L;
                 long max_back = (max_cap * smooth_b) >> 8;
-                long safe_d = 0;
+                long safe_d = 0, wall_d = max_back;
                 int i;
-                short target_z, cam_ceil = 256, eff_blend;
+                short target_z, cam_ceil = 256, cam_floor = ob->z, eff_blend;
 
                 for (i = 1; i <= 12; i++)
                 {
                         long d = (max_back * i) / 12;
                         long td = d + focallength;
                         long md = d + (focallength >> 1);
-                        short step_ceil = 256;
-                        if (!IsCamPosSafe(ob->x - FixedMul(d, c), ob->y + FixedMul(d, s), ob->z, &step_ceil))
+                        short step_ceil = 256, step_floor = ob->z;
+                        boolean hw = false;
+                        if (!IsCamPosSafe(ob->x - FixedMul(d, c), ob->y + FixedMul(d, s), player_eye_z, &step_ceil, &step_floor, &hw))
+                        {
+                                if (hw) wall_d = safe_d;
                                 break;
-                        if (!IsCamPosSafe(ob->x - FixedMul(md, c), ob->y + FixedMul(md, s), ob->z, &step_ceil))
+                        }
+                        if (!IsCamPosSafe(ob->x - FixedMul(md, c), ob->y + FixedMul(md, s), player_eye_z, &step_ceil, &step_floor, &hw))
+                        {
+                                if (hw) wall_d = safe_d;
                                 break;
-                        if (!IsCamPosSafe(ob->x - FixedMul(td, c), ob->y + FixedMul(td, s), ob->z, &step_ceil))
+                        }
+                        if (!IsCamPosSafe(ob->x - FixedMul(td, c), ob->y + FixedMul(td, s), player_eye_z, &step_ceil, &step_floor, &hw))
+                        {
+                                if (hw) wall_d = safe_d;
                                 break;
+                        }
                         safe_d = d;
                         cam_ceil = step_ceil;
+                        cam_floor = step_floor;
                 }
 
+                if (wall_d < cam_cur_dist)
+                        cam_cur_dist = wall_d;
                 if (safe_d < cam_cur_dist)
-                        cam_cur_dist = safe_d;
+                {
+                        cam_cur_dist -= (TILEGLOBAL / 24L) * (long)dt;
+                        if (cam_cur_dist < safe_d) cam_cur_dist = safe_d;
+                }
                 else if (safe_d > cam_cur_dist)
                 {
                         cam_cur_dist += (TILEGLOBAL / 48L) * (long)dt;
@@ -1621,6 +1650,8 @@ static void UpdateThirdPersonCamera (objtype *ob)
                 eff_blend = (max_cap > 0) ? (short)((cam_cur_dist * 256L) / max_cap) : 0;
                 if (eff_blend > 256) eff_blend = 256;
                 target_z = player_eye_z + (short)((12L * eff_blend) >> 8);
+                if (target_z < cam_floor + 16)
+                        target_z = cam_floor + 16;
                 if (target_z > cam_ceil - 16)
                         target_z = cam_ceil - 16;
                 if (target_z < player_eye_z)
