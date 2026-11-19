@@ -853,21 +853,35 @@ boolean TryMove (objtype *ob)
 					if (!check || check >= objlist)
 					{
 						byte sp = tileheight[x][y].special;
-						short fz;
-						short cz = opt_high_ceil ? ((tileheight[x][y].flags & TH_SKY) ? 1000 : tileheight[x][y].ceilz) : TILE_UNIT_HEIGHT;
-						if (opt_high_ceil && !(tileheight[x][y].flags & TH_SKY) && (tileheight[x][y].flags & TH_ARCH_CUTOUT))
-							cz += 32;
-						if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8 || sp == CELL_SLOPE)
+						long cx = ob->x, cy = ob->y;
+						int cur_tx = (int)(ob->x >> TILESHIFT);
+						int cur_ty = (int)(ob->y >> TILESHIFT);
+						short fz, cz, eff_z = ob->z;
+						if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8 || sp == CELL_SLOPE ||
+						    (tileheight[x][y].flags & TH_SLOPE_CEIL))
 						{
-							long cx = ob->x, cy = ob->y;
 							long tx0 = (long)x << TILESHIFT, ty0 = (long)y << TILESHIFT;
 							if (cx < tx0) cx = tx0; else if (cx > tx0 + 0xffffL) cx = tx0 + 0xffffL;
 							if (cy < ty0) cy = ty0; else if (cy > ty0 + 0xffffL) cy = ty0 + 0xffffL;
-							fz = GetPointTileFloorZ(x, y, cx, cy);
 						}
+						cz = opt_high_ceil ? ((tileheight[x][y].flags & TH_SKY) ? 1000 : GetPointTileCeilZ(x, y, cx, cy)) : TILE_UNIT_HEIGHT;
+						if (opt_high_ceil && !(tileheight[x][y].flags & TH_SKY) && (tileheight[x][y].flags & TH_ARCH_CUTOUT))
+							cz += 32;
+						if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8 || sp == CELL_SLOPE)
+							fz = GetPointTileFloorZ(x, y, cx, cy);
 						else
 							fz = tileheight[x][y].floorz;
-						if (fz - ob->z > MAX_STEP_UP || cz - fz < MIN_HEADROOM || cz - ob->z < MIN_HEADROOM)
+						if (cur_tx >= 0 && cur_tx < mapwidth && cur_ty >= 0 && cur_ty < mapheight &&
+						    tileheight[cur_tx][cur_ty].special == CELL_SLOPE)
+						{
+							long otx0 = (long)cur_tx << TILESHIFT, oty0 = (long)cur_ty << TILESHIFT;
+							long px = (x > cur_tx) ? (otx0 + 0xffffL) : ((x < cur_tx) ? otx0 : ob->x);
+							long py = (y > cur_ty) ? (oty0 + 0xffffL) : ((y < cur_ty) ? oty0 : ob->y);
+							short ramp_z = GetPointTileFloorZ(cur_tx, cur_ty, px, py);
+							if (ramp_z > eff_z && ramp_z - ob->z <= 32)
+								eff_z = ramp_z;
+						}
+						if (fz - eff_z > MAX_STEP_UP || cz - fz < MIN_HEADROOM || cz - ob->z < MIN_HEADROOM)
 						{
 							if (clip_has_ref && ob == player)
 							{
@@ -1493,7 +1507,7 @@ static boolean IsCamPosSafe (long x, long y, short eye_z, short *min_ceil, short
                                 *max_floor = fz;
                         if (!(tileheight[tx][ty].flags & TH_SKY))
                         {
-                                short cz = tileheight[tx][ty].ceilz;
+                                short cz = GetPointTileCeilZ(tx, ty, sx, sy);
                                 if (cz < eye_z + 16 || cz < *max_floor + 24)
                                         return false;
                                 if (cz < *min_ceil)

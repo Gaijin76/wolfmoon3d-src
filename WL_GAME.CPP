@@ -231,7 +231,7 @@ static boolean IsPlatAnchor (int x, int y, short ref_fz)
         else if (sp == CELL_STAIR5_8)
                 top_z = tileheight[x][y].floorz + TILE_UNIT_HEIGHT;
         else if (sp == CELL_SLOPE)
-                top_z = tileheight[x][y].floorz + ((tileheight[x][y].flags & TH_SLOPE_UPPER) ? TILE_UNIT_HEIGHT : (TILE_UNIT_HEIGHT / 2));
+                top_z = tileheight[x][y].floorz + ((tileheight[x][y].flags & (TH_SLOPE_UPPER | TH_SLOPE_FULL)) ? TILE_UNIT_HEIGHT : (TILE_UNIT_HEIGHT / 2));
         else
                 top_z = tileheight[x][y].floorz;
         return (top_z >= ref_fz && tileheight[x][y].floorz <= ref_fz);
@@ -559,6 +559,8 @@ void InitTileHeights (void)
                                 {
                                         tilefillet[x][y] = full_f;
                                         tileheight[x][y].special = CELL_FULL90;
+                                        if (tileheight[x][y].ceilz == TILE_UNIT_HEIGHT)
+                                                tileheight[x][y].flags |= TH_ARCH_CUTOUT;
                                 }
                                 else if (fill_f != 0)
                                 {
@@ -797,8 +799,11 @@ void InitTileHeights (void)
                                         }
                                         if (fcode == 4 || fcode == 5 || fcode == 6)
                                         {
-                                                tileheight[x][y].special = CELL_NORMAL;
-                                                tilefillet[x][y] = 0;
+                                                if (ccode != 0 || tileheight[x][y].ceilz != TILE_UNIT_HEIGHT)
+                                                {
+                                                        tileheight[x][y].special = CELL_NORMAL;
+                                                        tilefillet[x][y] = 0;
+                                                }
                                         }
                                 }
                                 if (ccode >= 1 && ccode <= 4)
@@ -818,7 +823,9 @@ void InitTileHeights (void)
                                 }
                                 else if (ccode == 7)
                                 {
-                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT + (TILE_UNIT_HEIGHT / 2);
+                                        tileheight[x][y].ceilz = (opt_subfloors && tileheight[x][y].floorz > 0)
+                                                                 ? (short)(tileheight[x][y].floorz + (TILE_UNIT_HEIGHT / 2))
+                                                                 : (short)(TILE_UNIT_HEIGHT + (TILE_UNIT_HEIGHT / 2));
                                         tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~TH_SKY) | TH_ARCH_CUTOUT);
                                         tileheight[x][y].special = CELL_ARCHWAY;
                                 }
@@ -837,14 +844,33 @@ void InitTileHeights (void)
                                 else if (oid >= 308 && oid <= 311)
                                 {
                                         tileheight[x][y].special = CELL_SLOPE;
-                                        tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~(TH_DIR_MASK | TH_SLOPE_UPPER)) | (((oid - 308) & 3) << 1));
+                                        tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~(TH_DIR_MASK | TH_SLOPE_UPPER | TH_SLOPE_FULL)) | (((oid - 308) & 3) << 1));
                                         tilefillet[x][y] = 0;
                                 }
                                 else if (oid >= 312 && oid <= 315)
                                 {
                                         tileheight[x][y].special = CELL_SLOPE;
-                                        tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~TH_DIR_MASK) | (((oid - 312) & 3) << 1) | TH_SLOPE_UPPER);
+                                        tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~(TH_DIR_MASK | TH_SLOPE_FULL)) | (((oid - 312) & 3) << 1) | TH_SLOPE_UPPER);
                                         tilefillet[x][y] = 0;
+                                }
+                                else if (oid >= 316 && oid <= 319)
+                                {
+                                        tileheight[x][y].special = CELL_SLOPE;
+                                        tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~(TH_DIR_MASK | TH_SLOPE_UPPER)) | (((oid - 316) & 3) << 1) | TH_SLOPE_FULL);
+                                        tilefillet[x][y] = 0;
+                                }
+                                if (ccode == 0 && !(tileheight[x][y].flags & TH_SKY))
+                                {
+                                        if (tileheight[x][y].special == CELL_SLOPE)
+                                        {
+                                                short z_off = (tileheight[x][y].flags & TH_SLOPE_UPPER) ? (TILE_UNIT_HEIGHT / 2) : 0;
+                                                tileheight[x][y].flags |= TH_SLOPE_CEIL;
+                                                tileheight[x][y].ceilz = (short)(tileheight[x][y].floorz + z_off + TILE_UNIT_HEIGHT);
+                                        }
+                                        else if (opt_subfloors && fcode != 0 && tileheight[x][y].ceilz == TILE_UNIT_HEIGHT)
+                                        {
+                                                tileheight[x][y].ceilz = (short)(tileheight[x][y].floorz + TILE_UNIT_HEIGHT);
+                                        }
                                 }
                         }
                 }
@@ -953,13 +979,14 @@ short GetPointTileFloorZ (int tx, int ty, fixed wx, fixed wy)
                 int sdir = (tileheight[tx][ty].flags >> 1) & 3;
                 long frac;
                 short z_off = (tileheight[tx][ty].flags & TH_SLOPE_UPPER) ? 32 : 0;
+                short z_span = (tileheight[tx][ty].flags & TH_SLOPE_FULL) ? 64 : 32;
                 if (rx < 0) rx = 0; else if (rx > 65536L) rx = 65536L;
                 if (ry < 0) ry = 0; else if (ry > 65536L) ry = 65536L;
                 if (sdir == 0)      frac = 65536L - ry;
                 else if (sdir == 1) frac = rx;
                 else if (sdir == 2) frac = ry;
                 else                frac = 65536L - rx;
-                return tileheight[tx][ty].floorz + z_off + (short)((frac * 32L) >> 16);
+                return tileheight[tx][ty].floorz + z_off + (short)((frac * (long)z_span) >> 16);
         }
         if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8)
         {
@@ -978,6 +1005,17 @@ short GetPointTileFloorZ (int tx, int ty, fixed wx, fixed wy)
                 return tileheight[tx][ty].floorz + (short)((step + base_off) * 8);
         }
         return tileheight[tx][ty].floorz;
+}
+
+short GetPointTileCeilZ (int tx, int ty, fixed wx, fixed wy)
+{
+        if (tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+                return TILE_UNIT_HEIGHT;
+        if (!opt_high_ceil)
+                return TILE_UNIT_HEIGHT;
+        if (tileheight[tx][ty].flags & TH_SLOPE_CEIL)
+                return GetPointTileFloorZ(tx, ty, wx, wy) + TILE_UNIT_HEIGHT;
+        return tileheight[tx][ty].ceilz;
 }
 
 /*

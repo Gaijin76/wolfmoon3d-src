@@ -1000,6 +1000,8 @@ extern  objtype         *actorat[MAPSIZE][MAPSIZE];
 #define TH_DIR_MASK      0x06   // 2-bit stair/slope ascent direction (0=N, 1=E, 2=S, 3=W)
 #define TH_SKY           0x08   // open sky ceiling (renders parallax sky instead of flat roof)
 #define TH_SLOPE_UPPER   0x10   // upper half (+32..+64) of a 2-tile CELL_SLOPE ramp
+#define TH_SLOPE_CEIL    0x20   // ceiling follows inclined CELL_SLOPE floor (+64 headroom)
+#define TH_SLOPE_FULL    0x40   // full 1-level (+0..+64) steep CELL_SLOPE ramp
 
 // Concave 90-degree corner fillet bitmask (per open room tile)
 #define FILLET_NW        0x01
@@ -1065,6 +1067,7 @@ extern  short           cam_auto_pitch;
 #define MIN_HEADROOM    48
 void    InitTileHeights (void);
 short   GetPointTileFloorZ (int tx, int ty, fixed wx, fixed wy);
+short   GetPointTileCeilZ (int tx, int ty, fixed wx, fixed wy);
 byte    PlainWallTile (byte wt);
 
 extern  objtype         *player;

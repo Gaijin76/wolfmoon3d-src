@@ -1037,7 +1037,7 @@ static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int y
 
    MarkColDrawnSpan(x, y_start, y_cur);
    vmem = vbuf + y_cur * 80 + (x >> 2);
-   prev_z = -1;
+   prev_z = -32000;
    col = 0;
 
    if(opt_notex == 1)
@@ -1085,9 +1085,10 @@ static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int y
    }
    else if(!col_blend_tex || col_blend_level <= 0)
    {
+      int is_tall = (!col_z_tex_double && (ztop - zbot > 64 || (ztop - col_z_tex_shift) > 64)) ? 1 : 0;
 #ifdef USE_ASM
       AsmDrawWallFast(vmem, y_cur - y_start + 1, z_fp, z_step, tex,
-                      slut ? slut : ident_lut, (!col_z_tex_double && (ztop - zbot > 64 || ztop > 64)) ? 1 : 0);
+                      slut ? slut : ident_lut, is_tall);
 #else
       while(y_cur >= y_start)
       {
@@ -1096,7 +1097,7 @@ static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int y
          {
             int row = (~z_tex) & 63;
             prev_z = z_tex;
-            if(!col_z_tex_double && (ztop - zbot > 64 || ztop > 64))
+            if(is_tall)
             {
                if(row == 0) row = 1;
                else if(row == 63) row = 62;
@@ -1113,7 +1114,7 @@ static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int y
    }
    else
    {
-      int row_top = (ztop - zbot > 64 || ztop > 64) ? (TILE_UNIT_HEIGHT * 2) : ztop;
+      int row_top = (ztop - zbot > 64 || (ztop - col_z_tex_shift) > 64) ? (TILE_UNIT_HEIGHT * 2) : (ztop - col_z_tex_shift);
       while(y_cur >= y_start)
       {
          int z_tex = (int)(z_fp >> 16);
@@ -1692,16 +1693,23 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
 
       if(!have_prev_y)
       {
-         if(y_v > col_ytop)
+         if(z_v < cur_ceilz)
          {
-            if(z_v < cur_ceilz)
-               DrawVaultSpan(y_v, wpic, v_tex, v_tex, cur_ceilz, z_v, vault_dark, CalcFogShadeLevel(wh));
-            else
+            int y_ceil0 = horiz_y - (int)(((long)(cur_ceilz - cur_viewz) * (long)wh) / 256L);
+            if(y_ceil0 > col_ytop)
             {
-               col_ytop = (y_v <= col_ybot + 1) ? y_v : col_ybot + 1;
+               col_ytop = (y_ceil0 <= col_ybot + 1) ? y_ceil0 : (col_ybot + 1);
                if(col_ytop > (int)col_floor_cap[pixx])
                   col_floor_cap[pixx] = (short)col_ytop;
             }
+            if(y_v > col_ytop)
+               DrawVaultSpan(y_v, wpic, v_tex, v_tex, cur_ceilz, z_v, vault_dark, CalcFogShadeLevel(wh));
+         }
+         else if(y_v > col_ytop)
+         {
+            col_ytop = (y_v <= col_ybot + 1) ? y_v : (col_ybot + 1);
+            if(col_ytop > (int)col_floor_cap[pixx])
+               col_floor_cap[pixx] = (short)col_ytop;
          }
          have_prev_y = true;
          prev_d = d_min;
@@ -1936,7 +1944,7 @@ static void DrawSlopeSegment(int tx, int ty, long x0, long y0, long x1, long y1)
 {
    byte sp;
    int sdir, steps, k, area;
-   short base_z, z_off;
+   short base_z, z_off, z_span;
    long dx, dy, dist0, dist1, ddist, step_x, step_y, step_dist, cur_x, cur_y, cur_dist;
    byte *ftex;
    boolean slope_dark;
@@ -1953,6 +1961,7 @@ static void DrawSlopeSegment(int tx, int ty, long x0, long y0, long x1, long y1)
 
    sdir = (tileheight[tx][ty].flags >> 1) & 3;
    z_off = (tileheight[tx][ty].flags & TH_SLOPE_UPPER) ? 32 : 0;
+   z_span = (tileheight[tx][ty].flags & TH_SLOPE_FULL) ? 64 : 32;
    base_z = tileheight[tx][ty].floorz + z_off;
    slope_dark = IsCellDark(tx, ty);
 
@@ -2010,7 +2019,7 @@ static void DrawSlopeSegment(int tx, int ty, long x0, long y0, long x1, long y1)
       else if(sdir == 1) frac = rx;
       else if(sdir == 2) frac = ry;
       else               frac = 65536L - rx;
-      z_s = base_z + (short)((frac * 32L) >> 16);
+      z_s = base_z + (short)((frac * (long)z_span) >> 16);
 
       if(sdist < 1024L)
       {
@@ -2152,15 +2161,248 @@ static boolean IsArchCutoutOnAxis(int tx, int ty, boolean is_vert)
       return false;
    if(tilemap[tx][ty] & 0x80)
       return (doorobjlist[tilemap[tx][ty] & 0x7f].vertical == is_vert);
+   if(tileheight[tx][ty].special == CELL_FULL90)
+      return true;
    cz = tileheight[tx][ty].ceilz;
    if(is_vert)
       return IsArchSideSolid(tx, ty - 1, cz) && IsArchSideSolid(tx, ty + 1, cz);
    return IsArchSideSolid(tx - 1, ty, cz) && IsArchSideSolid(tx + 1, ty, cz);
 }
 
+static boolean ComputeRadialFilletAt(long cx, long cy, double R, long hitx, long hity, long *outx, long *outy);
+static int CalcHeightAtPoint(long ox, long oy);
+
+static void ElbowRadialTex(long sx, long sy, long cx, long cy, int *out_r, int *out_v, boolean *out_use_x)
+{
+   long dx_w = sx - cx;
+   long dy_w = sy - cy;
+   long sum;
+   int dx64, dy64, r;
+
+   if(dx_w < 0) dx_w = -dx_w;
+   if(dy_w < 0) dy_w = -dy_w;
+   dx64 = (int)((dx_w + 512L) >> 10);
+   dy64 = (int)((dy_w + 512L) >> 10);
+   if(dx64 > 80) dx64 = 80;
+   if(dy64 > 80) dy64 = 80;
+   r = sqrt_lut[dx64][dy64];
+   if(r > 63) r = 63;
+   sum = dx_w + dy_w;
+   *out_r = r;
+   *out_v = (sum > 0) ? (int)((dy_w * 63L) / sum) : 0;
+   *out_use_x = (dx_w >= dy_w);
+}
+
+static void DrawElbowVault(int tx, int ty, long x0, long y0, long x1, long y1)
+{
+   byte f = tilefillet[tx][ty];
+   long cx = (long)tx << TILESHIFT;
+   long cy = (long)ty << TILESHIFT;
+   int wx, wy, wpic_x, wpic_y;
+   long fx, fy, dx, dy, dist0, dist1, ddist, step_wx, step_wy, step_dist, cur_wx, cur_wy, dist;
+   int shift, steps, k;
+   int prev_r, prev_v_tex, prev_z_tex, prev_y_v;
+   boolean prev_use_x;
+   boolean hit_curved = false;
+   boolean vault_dark = IsCellDark(tx, ty);
+
+   if(!fast_luts_built)
+      BuildFastMathLUTs();
+   else if(wh_lut_hn != heightnumerator)
+      BuildWhLUT();
+   if(vault_dark && !wall_shade_built)
+      BuildWallShadeLUT();
+
+   if(f & FILLET_NW)      { cx += TILEGLOBAL; cy += TILEGLOBAL; }
+   else if(f & FILLET_NE) { cy += TILEGLOBAL; }
+   else if(f & FILLET_SW) { cx += TILEGLOBAL; }
+
+   if(opt_edge_control && ComputeRadialFilletAt(cx, cy, 65536.0, x1, y1, &fx, &fy))
+   {
+      x1 = fx;
+      y1 = fy;
+      hit_curved = true;
+   }
+
+   wx = (f & (FILLET_NW | FILLET_SW)) ? (tx - 1) : (tx + 1);
+   wy = (f & (FILLET_NW | FILLET_NE)) ? (ty - 1) : (ty + 1);
+   wpic_x = (wx >= 0 && wx < mapwidth && tilemap[wx][ty] != 0 && !(tilemap[wx][ty] & 0x80))
+            ? vertwall[PlainWallTile(tilemap[wx][ty] & 63)] : PickArchTextureVert(wx, ty);
+   wpic_y = (wy >= 0 && wy < mapheight && tilemap[tx][wy] != 0 && !(tilemap[tx][wy] & 0x80))
+            ? horizwall[PlainWallTile(tilemap[tx][wy] & 63)] : PickArchTextureHoriz(tx, wy);
+
+   dx = x1 - x0;
+   dy = y1 - y0;
+   dist0 = FixedMul(x0 - viewx, viewcos) - FixedMul(y0 - viewy, viewsin);
+   dist1 = FixedMul(x1 - viewx, viewcos) - FixedMul(y1 - viewy, viewsin);
+   ddist = dist1 - dist0;
+   if(ddist <= 0)
+      return;
+
+   shift = (dist0 > 131072L) ? 3 : 4;
+   steps = 1 << shift;
+   step_wx = dx / steps;
+   step_wy = dy / steps;
+   step_dist = ddist >> shift;
+   cur_wx = x0;
+   cur_wy = y0;
+   dist = dist0 + step_dist;
+
+   ElbowRadialTex(x0, y0, cx, cy, &prev_r, &prev_v_tex, &prev_use_x);
+   prev_z_tex = TILE_UNIT_HEIGHT + arch_offset[prev_r];
+   prev_y_v = -20000;
+   if(dist0 >= 1024L)
+   {
+      unsigned long d9 = (unsigned long)(dist0 >> 9);
+      int wh0 = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
+      if(wh0 <= 0) wh0 = 800;
+      prev_y_v = horiz_y - (int)(((long)(cur_ceilz + arch_offset[prev_r] - cur_viewz) * (long)wh0) / 256L);
+   }
+
+   for(k = 1; k <= steps; k++, dist += step_dist)
+   {
+      unsigned long d9;
+      int wh, r, v_tex, z_v, z_tex, y_v, y_end, wpic;
+      boolean use_x;
+      long sx, sy, sdist;
+      byte *vmem;
+
+      cur_wx += step_wx;
+      cur_wy += step_wy;
+      sx = (k == steps) ? x1 : cur_wx;
+      sy = (k == steps) ? y1 : cur_wy;
+      sdist = (k == steps) ? dist1 : dist;
+
+      ElbowRadialTex(sx, sy, cx, cy, &r, &v_tex, &use_x);
+      if(k == steps && hit_curved)
+         r = 63;
+      z_tex = TILE_UNIT_HEIGHT + arch_offset[r];
+      z_v = cur_ceilz + arch_offset[r];
+
+      if(sdist < 1024L)
+      {
+         prev_r = r;
+         prev_v_tex = v_tex;
+         prev_z_tex = z_tex;
+         continue;
+      }
+
+      if(k == steps && hit_curved)
+         wh = CalcHeightAtPoint(x1, y1);
+      else
+      {
+         d9 = (unsigned long)(sdist >> 9);
+         wh = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
+         if(wh <= 0) wh = 800;
+      }
+      y_v = horiz_y - (int)(((long)(z_v - cur_viewz) * (long)wh) / 256L);
+
+      if(y_v > col_ytop)
+      {
+         int span = y_v - col_ytop;
+         int p_zt = prev_z_tex;
+         int p_vt = prev_v_tex;
+         long inv_s, z_step, v_step, z_fp, v_fp;
+         int fog_s = CalcFogShadeLevel(wh);
+         byte *slut = NULL;
+         if(prev_y_v < col_ytop && prev_y_v > -10000)
+         {
+            int full_s = y_v - prev_y_v;
+            if(full_s > span && full_s > 0)
+            {
+               long adj = (long)(col_ytop - prev_y_v);
+               p_zt += (int)(((long)(z_tex - prev_z_tex) * adj) / (long)full_s);
+               p_vt += (int)(((long)(v_tex - prev_v_tex) * adj) / (long)full_s);
+            }
+         }
+         inv_s = (span < 512) ? inv_span_lut[span] : (65536L / (long)span);
+         z_step = (long)(z_tex - p_zt) * inv_s;
+         v_step = (long)(v_tex - p_vt) * inv_s;
+         z_fp = ((long)p_zt << 16) + 0x8000L;
+         v_fp = ((long)p_vt << 16) + 0x8000L;
+         if(fog_s >= 0)
+         {
+            if(!wall_shade_built)
+               BuildWallShadeLUT();
+            slut = vault_dark ? dark_wall_shade_lut[fog_s] : wall_shade_lut[fog_s];
+         }
+         wpic = use_x ? wpic_x : wpic_y;
+         y_end = (y_v - 1 < col_ybot) ? (y_v - 1) : col_ybot;
+         vmem = vbuf + col_ytop * 80 + (pixx >> 2);
+         col_skip_floor_span = true;
+         if(opt_notex)
+         {
+            int cnt = y_end - col_ytop + 1;
+            if(cnt > 0)
+            {
+               byte pcol;
+               if(opt_notex == 1)
+               {
+                  if(!dbg_cols_built) BuildDbgCols();
+                  pcol = dbg_col[DBG_ARCH_VAULT];
+               }
+               else
+               {
+                  if(!tex_avg_built) BuildTexAvgColors();
+                  pcol = (wpic >= 0 && wpic < 512) ? tex_avg_color[wpic] : 0;
+               }
+               if(slut) pcol = slut[pcol];
+               else if(vault_dark) pcol = half_bright_lut[pcol];
+               MarkColDrawnSpan(pixx, col_ytop, y_end);
+               FillColSpanDown(vmem, cnt, pcol);
+               col_ytop += cnt;
+            }
+         }
+         else
+         {
+            byte *tex_base = Pages + (wpic << 12);
+#ifdef USE_ASM
+            int cnt = y_end - col_ytop + 1;
+            if(cnt > 0)
+            {
+               int mode = (r >= 32) ? 1 : 2;
+               MarkColDrawnSpan(pixx, col_ytop, y_end);
+               AsmDrawVaultSpan(vmem, cnt, z_fp, z_step, v_fp, v_step, tex_base,
+                                slut ? slut : (vault_dark ? half_bright_lut : ident_lut), mode);
+               col_ytop += cnt;
+            }
+#else
+            if(col_ytop <= y_end)
+               MarkColDrawnSpan(pixx, col_ytop, y_end);
+            while(col_ytop <= y_end)
+            {
+               int z_interp = (int)(z_fp >> 16);
+               int v_interp = (int)(v_fp >> 16);
+               int v_col = (r < 32) ? (63 - (v_interp & 63)) : (v_interp & 63);
+               byte pcol = (tex_base + (v_col << 6))[WallTexRow(z_interp, TILE_UNIT_HEIGHT * 2)];
+               if(slut)
+                  pcol = slut[pcol];
+               else if(vault_dark)
+                  pcol = half_bright_lut[pcol];
+               *vmem = pcol;
+               vmem += 80;
+               col_ytop++;
+               z_fp += z_step;
+               v_fp += v_step;
+            }
+#endif
+         }
+         col_skip_floor_span = false;
+         if(col_ytop > col_ybot)
+            break;
+      }
+
+      prev_r = r;
+      prev_v_tex = v_tex;
+      prev_z_tex = z_tex;
+      prev_y_v = y_v;
+   }
+}
+
 static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
 {
-   boolean ns_corridor, ew_corridor;
+   boolean ns_corridor, ew_corridor, slope_ceil;
+   short exit_ceilz;
    int wallpic_a, wallpic_b;
    int steps = 24;
    int k;
@@ -2169,6 +2411,8 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
 
    if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return;
+   slope_ceil = opt_high_ceil && ((tileheight[tx][ty].flags & TH_SLOPE_CEIL) != 0);
+   exit_ceilz = slope_ceil ? GetPointTileCeilZ(tx, ty, x1, y1) : cur_ceilz;
    if(tileheight[tx][ty].special == CELL_STAIR1_4 || tileheight[tx][ty].special == CELL_STAIR5_8)
    {
       if(opt_high_ceil && !(tileheight[tx][ty].flags & (TH_ARCH_CUTOUT | TH_SKY)) &&
@@ -2181,32 +2425,56 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
    {
       DrawSlopeSegment(tx, ty, x0, y0, x1, y1);
       if(!opt_arc || !opt_high_ceil)
+      {
+         cur_ceilz = exit_ceilz;
          return;
+      }
       if(!(tileheight[tx][ty].flags & TH_ARCH_CUTOUT))
       {
          if(!(tileheight[tx][ty].flags & TH_SKY) && tileheight[tx][ty].ceilz >= TILE_UNIT_HEIGHT * 2)
             DrawRoomVault(tx, ty, x0, y0, x1, y1);
+         cur_ceilz = exit_ceilz;
          return;
       }
       if(col_ytop > col_ybot)
+      {
+         cur_ceilz = exit_ceilz;
          return;
+      }
+   }
+   if(tileheight[tx][ty].special == CELL_FULL90 && (tileheight[tx][ty].flags & TH_ARCH_CUTOUT) && tilefillet[tx][ty])
+   {
+      if(opt_arc && opt_high_ceil && col_ytop <= col_ybot)
+         DrawElbowVault(tx, ty, x0, y0, x1, y1);
+      cur_ceilz = exit_ceilz;
+      return;
    }
    if(!opt_arc || !opt_high_ceil)
+   {
+      cur_ceilz = exit_ceilz;
       return;
+   }
    if(!(tileheight[tx][ty].flags & TH_ARCH_CUTOUT))
    {
       if(!(tileheight[tx][ty].flags & TH_SKY) && tileheight[tx][ty].ceilz >= TILE_UNIT_HEIGHT * 2)
          DrawRoomVault(tx, ty, x0, y0, x1, y1);
+      cur_ceilz = exit_ceilz;
       return;
    }
    if(col_ytop > col_ybot)
+   {
+      cur_ceilz = exit_ceilz;
       return;
+   }
 
    ns_corridor = IsArchSideSolid(tx - 1, ty, cur_ceilz) && IsArchSideSolid(tx + 1, ty, cur_ceilz);
    ew_corridor = IsArchSideSolid(tx, ty - 1, cur_ceilz) && IsArchSideSolid(tx, ty + 1, cur_ceilz);
 
    if(!ns_corridor && !ew_corridor)
+   {
+      cur_ceilz = exit_ceilz;
       return;
+   }
 
    if(ns_corridor)
    {
@@ -2242,7 +2510,10 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
       long dist0 = FixedMul(x0 - viewx, viewcos) - FixedMul(y0 - viewy, viewsin);
       long dist1 = FixedMul(x1 - viewx, viewcos) - FixedMul(y1 - viewy, viewsin);
       long ddist = dist1 - dist0;
-      int shift = (dist0 > 131072L) ? 3 : 4;
+      int shift = ((dist0 > 131072L) && !(slope_ceil && (tileheight[tx][ty].flags & TH_SLOPE_FULL))) ? 3 : 4;
+      long cur_wx = x0;
+      long cur_wy = y0;
+      long step_wx, step_wy;
       long rx0 = (x0 - ((long)tx << TILESHIFT)) << 6;
       long ry0 = (y0 - ((long)ty << TILESHIFT)) << 6;
       long u_fp = ns_corridor ? rx0 : ry0;
@@ -2251,16 +2522,19 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
       long step_v = ((ns_corridor ? dy : dx) << 6) >> shift;
       long step_dist = ddist >> shift;
       long dist = dist0 + step_dist;
-      int prev_z_v, prev_v_tex, prev_u;
+      int prev_z_v, prev_z_tex, prev_v_tex, prev_u;
+      steps = 1 << shift;
+      step_wx = dx / steps;
+      step_wy = dy / steps;
       if(vault_dark && !wall_shade_built)
          BuildWallShadeLUT();
       prev_u = (int)(u_fp >> 16);
       if(prev_u < 0) prev_u = 0; else if(prev_u > 63) prev_u = 63;
       prev_v_tex = (int)(v_fp >> 16);
       if(prev_v_tex < 0) prev_v_tex = 0; else if(prev_v_tex > 63) prev_v_tex = 63;
-      prev_z_v = cur_ceilz + arch_offset[prev_u];
+      prev_z_v = (slope_ceil ? GetPointTileCeilZ(tx, ty, x0, y0) : cur_ceilz) + arch_offset[prev_u];
+      prev_z_tex = slope_ceil ? (TILE_UNIT_HEIGHT + arch_offset[prev_u]) : prev_z_v;
 
-      steps = 1 << shift;
       if(!fast_luts_built)
          BuildFastMathLUTs();
       else if(wh_lut_hn != heightnumerator)
@@ -2268,13 +2542,30 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
       for(k = 1; k <= steps; k++, dist += step_dist)
       {
          unsigned long d9;
-         int wh, u, v_tex, z_v, y_v, y_end, wpic;
+         int wh, u, v_tex, z_v, z_tex, y_v, y_end, wpic;
+         long sx, sy;
          byte *vmem;
 
          u_fp += step_u;
          v_fp += step_v;
+         cur_wx += step_wx;
+         cur_wy += step_wy;
+         sx = (k == steps) ? x1 : cur_wx;
+         sy = (k == steps) ? y1 : cur_wy;
          if(dist < 1024)
+         {
+            if(slope_ceil)
+            {
+               u = (int)(u_fp >> 16);
+               if(u < 0) u = 0; else if(u > 63) u = 63;
+               v_tex = (int)(v_fp >> 16);
+               if(v_tex < 0) v_tex = 0; else if(v_tex > 63) v_tex = 63;
+               prev_v_tex = v_tex;
+               prev_z_v = GetPointTileCeilZ(tx, ty, sx, sy) + arch_offset[u];
+               prev_z_tex = TILE_UNIT_HEIGHT + arch_offset[u];
+            }
             continue;
+         }
 
          d9 = (unsigned long)(dist >> 9);
          wh = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
@@ -2285,16 +2576,17 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
          v_tex = (int)(v_fp >> 16);
          if(v_tex < 0) v_tex = 0; else if(v_tex > 63) v_tex = 63;
 
-         z_v = cur_ceilz + arch_offset[u];
+         z_v = (slope_ceil ? GetPointTileCeilZ(tx, ty, sx, sy) : cur_ceilz) + arch_offset[u];
+         z_tex = slope_ceil ? (TILE_UNIT_HEIGHT + arch_offset[u]) : z_v;
          y_v = horiz_y - (int)(((long)(z_v - cur_viewz) * (long)wh) / 256L);
 
          if(y_v > col_ytop)
          {
             int span = y_v - col_ytop;
             long inv_s = (span < 512) ? inv_span_lut[span] : (65536L / (long)span);
-            long z_step = (long)(z_v - prev_z_v) * inv_s;
+            long z_step = (long)(z_tex - prev_z_tex) * inv_s;
             long v_step = (long)(v_tex - prev_v_tex) * inv_s;
-            long z_fp = ((long)prev_z_v << 16) + 0x8000L;
+            long z_fp = ((long)prev_z_tex << 16) + 0x8000L;
             long v_fp = ((long)prev_v_tex << 16) + 0x8000L;
             int fog_s = CalcFogShadeLevel(wh);
             byte *slut = NULL;
@@ -2372,9 +2664,11 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
          }
 
          prev_z_v = z_v;
+         prev_z_tex = z_tex;
          prev_v_tex = v_tex;
       }
    }
+   cur_ceilz = exit_ceilz;
 }
 
 static boolean Bevel90RayTest(int wx, int wy, byte corner, long hitx, long hity, long *outx, long *outy);
@@ -2674,7 +2968,7 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
 
    bnd_x = (xtilestep == -1) ? ((long)(nx + 1) << TILESHIFT) : ((long)nx << TILESHIFT);
    next_floorz = GetPointTileFloorZ(nx, ny, bnd_x, yintercept);
-   next_ceilz = opt_high_ceil ? tileheight[nx][ny].ceilz : TILE_UNIT_HEIGHT;
+   next_ceilz = GetPointTileCeilZ(nx, ny, bnd_x, yintercept);
    next_sky = opt_high_ceil && ((tileheight[nx][ny].flags & TH_SKY) != 0);
    exit_arch_to_flat = (next_ceilz == cur_ceilz && !cur_ceil_sky && !next_sky &&
                         opt_arc && !(tileheight[nx][ny].flags & TH_ARCH_CUTOUT) &&
@@ -2700,7 +2994,7 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
          top_z = cur_ceilz + arch_offset[u];
          if(top_z > next_ceilz)
          {
-            wallpic = (cur_ceilz == TILE_UNIT_HEIGHT) ? vertwall[12] : PickArchTextureVert(prev_x, prev_y);
+            wallpic = (tileheight[nx][ny].special == CELL_FULL90) ? vertwall[12] : PickArchTextureVert(prev_x, prev_y);
             texture = ((yintercept + texdelta) >> 4) & 0xfc0;
             if(xtilestep == -1)
                texture = 0xfc0 - texture;
@@ -2708,7 +3002,11 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
             col_dark_room = IsCellDark(prev_x, prev_y);
             col_skip_floor_span = true;
             col_dbg_face = DBG_ARCH_LUNETTE;
+            if(prev_x >= 0 && prev_x < mapwidth && prev_y >= 0 && prev_y < mapheight &&
+               (tileheight[prev_x][prev_y].flags & TH_SLOPE_CEIL))
+               col_z_tex_shift = cur_floorz;
             DrawWallSlice(pixx, next_ceilz, top_z, wallh, tex, col_ytop, col_ybot);
+            col_z_tex_shift = 0;
             col_dbg_face = -1;
             col_skip_floor_span = false;
             col_dark_room = false;
@@ -2747,6 +3045,7 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
       {
          if(next_ceilz < cur_ceilz)
          {
+            short top_z = cur_ceilz;
             cut_z = next_ceilz;
             if(opt_arc && IsArchCutoutOnAxis(nx, ny, true))
             {
@@ -2759,6 +3058,11 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
                   arch_niche_dir = 1;
                }
             }
+            if(opt_arc && IsArchCutoutOnAxis(prev_x, prev_y, true))
+            {
+               u = ((yintercept + texdelta) >> 10) & 63;
+               top_z = cur_ceilz + arch_offset[u];
+            }
 
             wallpic = PickArchTextureVert(nx, ny);
             texture = ((yintercept + texdelta) >> 4) & 0xfc0;
@@ -2768,7 +3072,11 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
             col_dark_room = IsCellDark(prev_x, prev_y);
             col_skip_floor_span = true;
             col_dbg_face = DBG_ARCH_LUNETTE;
-            DrawWallSlice(pixx, cut_z, cur_ceilz, wallh, tex, col_ytop, col_ybot);
+            if(prev_x >= 0 && prev_x < mapwidth && prev_y >= 0 && prev_y < mapheight &&
+               (tileheight[prev_x][prev_y].flags & TH_SLOPE_CEIL))
+               col_z_tex_shift = cur_floorz;
+            DrawWallSlice(pixx, cut_z, top_z, wallh, tex, col_ytop, col_ybot);
+            col_z_tex_shift = 0;
             col_dbg_face = -1;
             col_skip_floor_span = false;
             col_dark_room = false;
@@ -2834,7 +3142,7 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
 
    bnd_y = (ytilestep == -1) ? ((long)(ny + 1) << TILESHIFT) : ((long)ny << TILESHIFT);
    next_floorz = GetPointTileFloorZ(nx, ny, xintercept, bnd_y);
-   next_ceilz = opt_high_ceil ? tileheight[nx][ny].ceilz : TILE_UNIT_HEIGHT;
+   next_ceilz = GetPointTileCeilZ(nx, ny, xintercept, bnd_y);
    next_sky = opt_high_ceil && ((tileheight[nx][ny].flags & TH_SKY) != 0);
    exit_arch_to_flat = (next_ceilz == cur_ceilz && !cur_ceil_sky && !next_sky &&
                         opt_arc && !(tileheight[nx][ny].flags & TH_ARCH_CUTOUT) &&
@@ -2860,7 +3168,7 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
          top_z = cur_ceilz + arch_offset[u];
          if(top_z > next_ceilz)
          {
-            wallpic = (cur_ceilz == TILE_UNIT_HEIGHT) ? horizwall[12] : PickArchTextureHoriz(prev_x, prev_y);
+            wallpic = (tileheight[nx][ny].special == CELL_FULL90) ? horizwall[12] : PickArchTextureHoriz(prev_x, prev_y);
             texture = ((xintercept + texdelta) >> 4) & 0xfc0;
             if(ytilestep != -1)
                texture = 0xfc0 - texture;
@@ -2868,7 +3176,11 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
             col_dark_room = IsCellDark(prev_x, prev_y);
             col_skip_floor_span = true;
             col_dbg_face = DBG_ARCH_LUNETTE;
+            if(prev_x >= 0 && prev_x < mapwidth && prev_y >= 0 && prev_y < mapheight &&
+               (tileheight[prev_x][prev_y].flags & TH_SLOPE_CEIL))
+               col_z_tex_shift = cur_floorz;
             DrawWallSlice(pixx, next_ceilz, top_z, wallh, tex, col_ytop, col_ybot);
+            col_z_tex_shift = 0;
             col_dbg_face = -1;
             col_skip_floor_span = false;
             col_dark_room = false;
@@ -2907,6 +3219,7 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
       {
          if(next_ceilz < cur_ceilz)
          {
+            short top_z = cur_ceilz;
             cut_z = next_ceilz;
             if(opt_arc && IsArchCutoutOnAxis(nx, ny, false))
             {
@@ -2919,6 +3232,11 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
                   arch_niche_dir = 2;
                }
             }
+            if(opt_arc && IsArchCutoutOnAxis(prev_x, prev_y, false))
+            {
+               u = ((xintercept + texdelta) >> 10) & 63;
+               top_z = cur_ceilz + arch_offset[u];
+            }
 
             wallpic = PickArchTextureHoriz(nx, ny);
             texture = ((xintercept + texdelta) >> 4) & 0xfc0;
@@ -2928,7 +3246,11 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
             col_dark_room = IsCellDark(prev_x, prev_y);
             col_skip_floor_span = true;
             col_dbg_face = DBG_ARCH_LUNETTE;
-            DrawWallSlice(pixx, cut_z, cur_ceilz, wallh, tex, col_ytop, col_ybot);
+            if(prev_x >= 0 && prev_x < mapwidth && prev_y >= 0 && prev_y < mapheight &&
+               (tileheight[prev_x][prev_y].flags & TH_SLOPE_CEIL))
+               col_z_tex_shift = cur_floorz;
+            DrawWallSlice(pixx, cut_z, top_z, wallh, tex, col_ytop, col_ybot);
+            col_z_tex_shift = 0;
             col_dbg_face = -1;
             col_skip_floor_span = false;
             col_dark_room = false;
@@ -3565,6 +3887,9 @@ void HitVertWall (void)
                 boolean is_niche_back = false;
                 boolean is_door_jamb = ((tilehit & 0x40) && (tilemap[xtile - xtilestep][ytile] & 0x80));
                 int other_pic = (pillar_other_pic >= 0) ? pillar_other_pic : horizwall[tilehit & ~0x40];
+                if (tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight &&
+                    (tileheight[tx][ty].flags & TH_SLOPE_CEIL))
+                        wall_top = GetPointTileCeilZ(tx, ty, adj_xint, adj_yint);
                 if (!is_door_jamb)
                         ApplyBisectorWallTex(tx, ty, adj_xint, adj_yint, true, &wallpic, &other_pic, &texture);
                 if (!is_door_jamb && tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight)
@@ -3645,7 +3970,11 @@ void HitVertWall (void)
                         col_dbg_face = DBG_EDGE_CURVE;
                 else
                         col_dbg_face = (xtilestep == -1) ? DBG_WALL_E : DBG_WALL_W;
+                if (tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight &&
+                    (tileheight[tx][ty].flags & TH_SLOPE_CEIL))
+                        col_z_tex_shift = GetPointTileFloorZ(tx, ty, adj_xint, adj_yint);
                 DrawWallSlice(pixx, cur_floorz, wall_top, wh, Pages+(wallpic<<12)+texture, col_ytop, col_ybot);
+                col_z_tex_shift = 0;
                 col_dbg_face = -1;
                 col_dark_room = false;
                 col_shade_level = -1;
@@ -3731,6 +4060,9 @@ void HitHorizWall (void)
                 boolean is_niche_back = false;
                 boolean is_door_jamb = ((tilehit & 0x40) && (tilemap[xtile][ytile - ytilestep] & 0x80));
                 int other_pic = (pillar_other_pic >= 0) ? pillar_other_pic : vertwall[tilehit & ~0x40];
+                if (tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight &&
+                    (tileheight[tx][ty].flags & TH_SLOPE_CEIL))
+                        wall_top = GetPointTileCeilZ(tx, ty, adj_xint, adj_yint);
                 if (!is_door_jamb)
                         ApplyBisectorWallTex(tx, ty, adj_xint, adj_yint, false, &wallpic, &other_pic, &texture);
                 if (!is_door_jamb && tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight)
@@ -3811,7 +4143,11 @@ void HitHorizWall (void)
                         col_dbg_face = DBG_EDGE_CURVE;
                 else
                         col_dbg_face = (ytilestep == -1) ? DBG_WALL_S : DBG_WALL_N;
+                if (tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight &&
+                    (tileheight[tx][ty].flags & TH_SLOPE_CEIL))
+                        col_z_tex_shift = GetPointTileFloorZ(tx, ty, adj_xint, adj_yint);
                 DrawWallSlice(pixx, cur_floorz, wall_top, wh, Pages+(wallpic<<12)+texture, col_ytop, col_ybot);
+                col_z_tex_shift = 0;
                 col_dbg_face = -1;
                 col_dark_room = false;
                 col_shade_level = -1;
@@ -3829,7 +4165,7 @@ static boolean DoorSwingRayTestDir (int cur_tx, int cur_ty, int doornum, long en
         int dtx = doorobjlist[doornum].tilex;
         int dty = doorobjlist[doornum].tiley;
         byte edge = dooredge[doornum];
-        int sdir = doorswingdir[doornum] ? (int)doorswingdir[doornum] : ((edge == 0) ? 1 : -1);
+        int sdir = doorswingdir[doornum] ? (int)doorswingdir[doornum] : ((edge == 0) ? -1 : 1);
         double edge_ofs = (edge == 0) ? 1024.0 : 64512.0;
         double theta, cs, sn, hx, hy, lx, ly, px, py, denom, t, u;
         long hit_x, hit_y;
@@ -5820,19 +6156,23 @@ void AsmRefresh()
             (tilemap[focaltx][focalty] == 0 || (tilemap[focaltx][focalty] & 0x80)))
         {
             cur_floorz = GetPointTileFloorZ(focaltx, focalty, viewx, viewy);
-            cur_ceilz  = opt_high_ceil ? tileheight[focaltx][focalty].ceilz : TILE_UNIT_HEIGHT;
+            cur_ceilz  = GetPointTileCeilZ(focaltx, focalty, viewx, viewy);
             cur_ceil_sky = opt_high_ceil && ((tileheight[focaltx][focalty].flags & TH_SKY) != 0);
             if (cur_floorz >= cur_viewz - 2)
             {
-                cur_floorz = GetPointTileFloorZ(viewtx, viewty, (cam_blend > 0) ? cam_eye_x : player->x, (cam_blend > 0) ? cam_eye_y : player->y);
-                cur_ceilz  = opt_high_ceil ? tileheight[viewtx][viewty].ceilz : TILE_UNIT_HEIGHT;
+                fixed ex = (cam_blend > 0) ? cam_eye_x : player->x;
+                fixed ey = (cam_blend > 0) ? cam_eye_y : player->y;
+                cur_floorz = GetPointTileFloorZ(viewtx, viewty, ex, ey);
+                cur_ceilz  = GetPointTileCeilZ(viewtx, viewty, ex, ey);
                 cur_ceil_sky = opt_high_ceil && ((tileheight[viewtx][viewty].flags & TH_SKY) != 0);
             }
         }
         else
         {
-            cur_floorz = GetPointTileFloorZ(viewtx, viewty, (cam_blend > 0) ? cam_eye_x : player->x, (cam_blend > 0) ? cam_eye_y : player->y);
-            cur_ceilz  = opt_high_ceil ? tileheight[viewtx][viewty].ceilz : TILE_UNIT_HEIGHT;
+            fixed ex = (cam_blend > 0) ? cam_eye_x : player->x;
+            fixed ey = (cam_blend > 0) ? cam_eye_y : player->y;
+            cur_floorz = GetPointTileFloorZ(viewtx, viewty, ex, ey);
+            cur_ceilz  = GetPointTileCeilZ(viewtx, viewty, ex, ey);
             cur_ceil_sky = opt_high_ceil && ((tileheight[viewtx][viewty].flags & TH_SKY) != 0);
         }
         arch_niche_ceilz = 0;
@@ -6610,7 +6950,7 @@ void WallRefresh (void)
                 if (ok && GetPointTileFloorZ(ftx, fty, txp, typ) >= ez - 4)
                         ok = false;
                 if (ok && !(tileheight[ftx][fty].flags & TH_SKY) &&
-                    tileheight[ftx][fty].ceilz <= ez &&
+                    GetPointTileCeilZ(ftx, fty, txp, typ) <= ez &&
                     !(tileheight[ftx][fty].flags & TH_ARCH_CUTOUT))
                         ok = false;
                 if (ok)
