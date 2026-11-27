@@ -803,6 +803,316 @@ static long DistSqToTileRect (long px, long py, int tx, int ty)
         return dx * dx + dy * dy;
 }
 
+static boolean IsInsideAABBFootprint (long px, long py, long bx0, long bx1, long by0, long by1, long pad)
+{
+        long cx = (px < bx0) ? bx0 : ((px > bx1) ? bx1 : px);
+        long cy = (py < by0) ? by0 : ((py > by1) ? by1 : py);
+        long dx = (px - cx) >> 8;
+        long dy = (py - cy) >> 8;
+        long pr = pad >> 8;
+        return (dx * dx + dy * dy < pr * pr);
+}
+
+static boolean IsOpenSpecialType (byte sp)
+{
+        return (sp == CELL_QUARTERBOX || sp == CELL_QUARTERCOL || sp == CELL_CONCAVE32 ||
+                sp == CELL_OPEN_PILLAR || sp == CELL_SMALLBOX || sp == CELL_PANEL ||
+                sp == CELL_BRIDGE || sp == CELL_TRAPDOOR);
+}
+
+static boolean IsInsideQuarterFootprint (const objtype *ob, int tx, int ty)
+{
+        byte sp = tileheight[tx][ty].special;
+        byte mask = tilefillet[tx][ty];
+        long x0, y0, pad, side;
+        int c;
+        if (!IsOpenSpecialType(sp))
+                return false;
+        if (!mask && sp != CELL_OPEN_PILLAR && sp != CELL_PANEL && sp != CELL_BRIDGE && sp != CELL_TRAPDOOR)
+                return false;
+        x0 = (long)tx << TILESHIFT;
+        y0 = (long)ty << TILESHIFT;
+        pad = PLAYERSIZE;
+        if (sp == CELL_BRIDGE)
+        {
+                long bx0 = (mask & 0x40) ? x0 : ((mask & 0x20) ? (x0 + 16384L) : x0);
+                long bx1 = (mask & 0x40) ? (x0 + 65536L) : ((mask & 0x20) ? (x0 + 49152L) : (x0 + 65536L));
+                long by0 = (mask & 0x40) ? (y0 + 16384L) : y0;
+                long by1 = (mask & 0x40) ? (y0 + 49152L) : (y0 + 65536L);
+                return IsInsideAABBFootprint(ob->x, ob->y, bx0, bx1, by0, by1, pad);
+        }
+        if (sp == CELL_TRAPDOOR)
+        {
+                long bx0[2], bx1[2], by0[2], by1[2];
+                int cnt = GetTrapdoorTileBoxes(tx, ty, bx0, bx1, by0, by1);
+                int i;
+                for (i = 0; i < cnt; i++)
+                {
+                        if (IsInsideAABBFootprint(ob->x, ob->y, bx0[i], bx1[i], by0[i], by1[i], pad))
+                                return true;
+                }
+                return false;
+        }
+        if (sp == CELL_OPEN_PILLAR)
+        {
+                long rad = (mask == 1) ? 16384L : ((mask == 2) ? 8192L : 32768L);
+                long dx = (ob->x - (x0 + 32768L)) >> 8;
+                long dy = (ob->y - (y0 + 32768L)) >> 8;
+                long rlim = (rad + pad) >> 8;
+                return (dx * dx + dy * dy < rlim * rlim);
+        }
+        if (sp == CELL_PANEL)
+        {
+                long bx0 = x0, bx1 = x0 + 65536L, by0 = y0, by1 = y0 + 65536L;
+                if (tileheight[tx][ty].flags2 & TH2_PANEL_PASS)
+                        return false;
+                if (mask == 0)      { by0 = y0;          by1 = y0 + 4096L; }
+                else if (mask == 1) { bx0 = x0 + 61440L; bx1 = x0 + 65536L; }
+                else if (mask == 2) { by0 = y0 + 61440L; by1 = y0 + 65536L; }
+                else if (mask == 3) { bx0 = x0;          bx1 = x0 + 4096L; }
+                else if (mask == 4) { by0 = y0 + 30720L; by1 = y0 + 34816L; }
+                else if (mask == 5) { bx0 = x0 + 30720L; bx1 = x0 + 34816L; }
+                return IsInsideAABBFootprint(ob->x, ob->y, bx0, bx1, by0, by1, pad);
+        }
+        if (sp == CELL_QUARTERBOX && (mask & 0x70))
+        {
+                long bx0 = x0 + 16384L, bx1 = x0 + 49152L;
+                long by0 = y0 + 16384L, by1 = y0 + 49152L;
+                if (mask & 0x20) { by0 = y0; by1 = y0 + 65536L; }
+                else if (mask & 0x40) { bx0 = x0; bx1 = x0 + 65536L; }
+                else if (mask & 0x10)
+                {
+                        if (mask & 1) { by0 = y0; by1 = y0 + 32768L; }
+                        else if (mask & 2) { bx0 = x0 + 32768L; bx1 = x0 + 65536L; }
+                        else if (mask & 4) { by0 = y0 + 32768L; by1 = y0 + 65536L; }
+                        else if (mask & 8) { bx0 = x0; bx1 = x0 + 32768L; }
+                }
+                return IsInsideAABBFootprint(ob->x, ob->y, bx0, bx1, by0, by1, pad);
+        }
+        if (sp == CELL_SMALLBOX && (mask & 0x10))
+        {
+                return IsInsideAABBFootprint(ob->x, ob->y,
+                                             x0 + 24576L, x0 + 40960L,
+                                             y0 + 24576L, y0 + 40960L, pad);
+        }
+        side = (sp == CELL_SMALLBOX) ? 16384L : 32768L;
+        for (c = 0; c < 4; c++)
+        {
+                byte bit = (byte)(1 << c);
+                long qx0, qy0, qx1, qy1, ccx, ccy, dx, dy;
+                if (!(mask & bit))
+                        continue;
+                qx0 = (c == 0 || c == 2) ? x0 : (x0 + 65536L - side);
+                qx1 = qx0 + side;
+                qy0 = (c == 0 || c == 1) ? y0 : (y0 + 65536L - side);
+                qy1 = qy0 + side;
+                if (sp == CELL_QUARTERBOX || sp == CELL_SMALLBOX)
+                {
+                        if (IsInsideAABBFootprint(ob->x, ob->y, qx0, qx1, qy0, qy1, pad))
+                                return true;
+                }
+                else if (sp == CELL_CONCAVE32)
+                {
+                        long ux = (c == 0 || c == 2) ? (ob->x - x0) : (x0 + 65536L - ob->x);
+                        long uy = (c == 0 || c == 1) ? (ob->y - y0) : (y0 + 65536L - ob->y);
+                        if (ux >= 0 && ux <= 32768L + pad && uy >= 0 && uy <= 32768L + pad)
+                        {
+                                long rlim = (32768L - pad) >> 8;
+                                long rdx = ux >> 8, rdy = uy >> 8;
+                                if (ux > 32768L && uy > 32768L)
+                                {
+                                        long odx = (ux - 32768L) >> 8, ody = (uy - 32768L) >> 8;
+                                        long pr = pad >> 8;
+                                        if (odx * odx + ody * ody < pr * pr)
+                                                return true;
+                                }
+                                else if (rlim <= 0 || rdx * rdx + rdy * rdy > rlim * rlim)
+                                        return true;
+                        }
+                        if (uy < 0 && uy >= -pad)
+                        {
+                                long tdx = (ux - 32768L) >> 8, tdy = uy >> 8, pr = pad >> 8;
+                                if (tdx * tdx + tdy * tdy < pr * pr)
+                                        return true;
+                        }
+                        if (ux < 0 && ux >= -pad)
+                        {
+                                long tdx = ux >> 8, tdy = (uy - 32768L) >> 8, pr = pad >> 8;
+                                if (tdx * tdx + tdy * tdy < pr * pr)
+                                        return true;
+                        }
+                }
+                else
+                {
+                        ccx = (c == 0 || c == 2) ? x0 : (x0 + 65536L);
+                        ccy = (c == 0 || c == 1) ? y0 : (y0 + 65536L);
+                        if (ob->x >= qx0 - pad && ob->x <= qx1 + pad &&
+                            ob->y >= qy0 - pad && ob->y <= qy1 + pad)
+                        {
+                                long rlim = (32768L + pad) >> 8;
+                                dx = (ob->x - ccx) >> 8;
+                                dy = (ob->y - ccy) >> 8;
+                                if (dx * dx + dy * dy < rlim * rlim)
+                                        return true;
+                        }
+                }
+        }
+        return false;
+}
+
+static boolean CanPassQuarterShape (const objtype *ob, int tx, int ty)
+{
+        if (tileheight[tx][ty].special == CELL_BRIDGE || tileheight[tx][ty].special == CELL_TRAPDOOR)
+        {
+                short top_z = opt_high_ceil ? tileheight[tx][ty].sp_topz : TILE_UNIT_HEIGHT;
+                short bot_z = (short)(top_z - 8);
+                if (opt_high_ceil && (tileheight[tx][ty].flags2 & (TH2_BRIDGE_COL32 | TH2_BRIDGE_COL16)) &&
+                    ob->z + MIN_HEADROOM <= bot_z)
+                {
+                        long x0 = (long)tx << TILESHIFT, y0 = (long)ty << TILESHIFT;
+                        long rad = (tileheight[tx][ty].flags2 & TH2_BRIDGE_COL32) ? 16384L : 8192L;
+                        long rlim = (rad + PLAYERSIZE) >> 8;
+                        long dx = (ob->x - (x0 + 32768L)) >> 8;
+                        long dy = (ob->y - (y0 + 32768L)) >> 8;
+                        if (dx * dx + dy * dy < rlim * rlim)
+                                return false;
+                }
+                if (opt_high_ceil && (tileheight[tx][ty].flags2 & (TH2_BRIDGE_SQ32 | TH2_BRIDGE_SQ16)) &&
+                    ob->z + MIN_HEADROOM <= bot_z)
+                {
+                        long x0 = (long)tx << TILESHIFT, y0 = (long)ty << TILESHIFT;
+                        long half = (tileheight[tx][ty].flags2 & TH2_BRIDGE_SQ32) ? 16384L : 8192L;
+                        long rx = ob->x - x0, ry = ob->y - y0;
+                        if (rx >= 32768L - half - PLAYERSIZE && rx <= 32768L + half + PLAYERSIZE &&
+                            ry >= 32768L - half - PLAYERSIZE && ry <= 32768L + half + PLAYERSIZE)
+                                return false;
+                }
+                if (opt_high_ceil && (bridge_posts[tx][ty] & 0x1FF) && ob->z + MIN_HEADROOM <= bot_z)
+                {
+                        static const long bpx[9] = { 8192L, 32768L, 57344L, 8192L, 57344L, 8192L, 32768L, 57344L, 32768L };
+                        static const long bpy[9] = { 8192L, 8192L, 8192L, 32768L, 32768L, 57344L, 57344L, 57344L, 32768L };
+                        word bp = bridge_posts[tx][ty];
+                        long x0 = (long)tx << TILESHIFT, y0 = (long)ty << TILESHIFT;
+                        long rx = ob->x - x0, ry = ob->y - y0;
+                        int b;
+                        for (b = 0; b < 9; b++)
+                        {
+                                if (!(bp & (1 << b))) continue;
+                                if (rx >= bpx[b] - 8192L - PLAYERSIZE && rx <= bpx[b] + 8192L + PLAYERSIZE &&
+                                    ry >= bpy[b] - 8192L - PLAYERSIZE && ry <= bpy[b] + 8192L + PLAYERSIZE)
+                                        return false;
+                        }
+                }
+                if (!IsInsideQuarterFootprint(ob, tx, ty))
+                        return true;
+                return (ob->z + MIN_HEADROOM <= bot_z || ob->z >= top_z - MAX_STEP_UP);
+        }
+        if (opt_high_ceil && (tileheight[tx][ty].flags2 & TH2_HANGING))
+        {
+                if (!IsInsideQuarterFootprint(ob, tx, ty))
+                        return true;
+                return (ob->z + MIN_HEADROOM <= tileheight[tx][ty].sp_topz);
+        }
+        if (opt_high_ceil && (tileheight[tx][ty].flags2 & TH2_OFFSET32))
+        {
+                short off_z = (tileheight[tx][ty].special != CELL_BRIDGE && (tileheight[tx][ty].flags2 & TH2_OFFSET64))
+                              ? TILE_UNIT_HEIGHT : (TILE_UNIT_HEIGHT / 2);
+                short bot_z = (short)(tileheight[tx][ty].floorz + off_z);
+                if (tileheight[tx][ty].special == CELL_QUARTERBOX && (tilefillet[tx][ty] & 0x60))
+                {
+                        short b32 = (short)(tileheight[tx][ty].sp_topz - (TILE_UNIT_HEIGHT / 2));
+                        if (b32 > bot_z) bot_z = b32;
+                }
+                if (!IsInsideQuarterFootprint(ob, tx, ty))
+                        return true;
+                return (ob->z + MIN_HEADROOM <= bot_z ||
+                        ((tileheight[tx][ty].ceilz - tileheight[tx][ty].sp_topz >= MIN_HEADROOM ||
+                          (tileheight[tx][ty].flags & TH_SKY)) &&
+                         ob->z >= tileheight[tx][ty].sp_topz - MAX_STEP_UP));
+        }
+        if (opt_high_ceil && tileheight[tx][ty].special == CELL_QUARTERBOX && (tilefillet[tx][ty] & 0x60))
+        {
+                short top_z = tileheight[tx][ty].sp_topz;
+                short bot_z = (short)(top_z - (TILE_UNIT_HEIGHT / 2));
+                if (bot_z > tileheight[tx][ty].floorz)
+                {
+                        if (!IsInsideQuarterFootprint(ob, tx, ty))
+                                return true;
+                        return (ob->z + MIN_HEADROOM <= bot_z ||
+                                ((tileheight[tx][ty].ceilz - top_z >= MIN_HEADROOM ||
+                                  (tileheight[tx][ty].flags & TH_SKY)) &&
+                                 ob->z >= top_z - MAX_STEP_UP));
+                }
+        }
+        if (opt_high_ceil && tileheight[tx][ty].sp_topz < tileheight[tx][ty].ceilz &&
+            tileheight[tx][ty].ceilz - tileheight[tx][ty].sp_topz >= MIN_HEADROOM &&
+            ob->z >= tileheight[tx][ty].sp_topz - MAX_STEP_UP)
+                return true;
+        return !IsInsideQuarterFootprint(ob, tx, ty);
+}
+
+static boolean CanPassDiag45 (const objtype *ob, int tx, int ty)
+{
+        byte f = tilefillet[tx][ty];
+        long ox = ob->x - ((long)tx << TILESHIFT);
+        long oy = ob->y - ((long)ty << TILESHIFT);
+        long pad = TILEGLOBAL + ((long)(PLAYERSIZE * 362L) >> 8);
+        if (f & FILLET_NE)
+                ox = TILEGLOBAL - ox;
+        else if (f & FILLET_SW)
+                oy = TILEGLOBAL - oy;
+        else if (f & FILLET_SE)
+        {
+                ox = TILEGLOBAL - ox;
+                oy = TILEGLOBAL - oy;
+        }
+        return (ox + oy >= pad);
+}
+
+static boolean CanPassBevel50 (const objtype *ob, int tx, int ty)
+{
+        byte f = tilefillet[tx][ty];
+        long ox = ob->x - ((long)tx << TILESHIFT);
+        long oy = ob->y - ((long)ty << TILESHIFT);
+        long pad = (long)(PLAYERSIZE * 362L) >> 8;
+        int c;
+        for (c = 0; c < 4; c++)
+        {
+                long ux, uy;
+                if (!(f & (1 << c)))
+                        continue;
+                ux = (c == 1 || c == 3) ? (TILEGLOBAL - ox) : ox;
+                uy = (c == 2 || c == 3) ? (TILEGLOBAL - oy) : oy;
+                if (ux + uy <= 32768L - pad)
+                        return true;
+        }
+        return false;
+}
+
+static boolean CanPassBevelCurve (const objtype *ob, int tx, int ty)
+{
+        byte f = tilefillet[tx][ty];
+        long x0 = (long)tx << TILESHIFT, y0 = (long)ty << TILESHIFT;
+        long pad = PLAYERSIZE;
+        long cdx = (ob->x - (x0 + 32768L)) >> 8;
+        long cdy = (ob->y - (y0 + 32768L)) >> 8;
+        long crlim = (32768L + pad) >> 8;
+        int c;
+        if (cdx * cdx + cdy * cdy < crlim * crlim)
+                return false;
+        for (c = 0; c < 4; c++)
+        {
+                long qx0, qy0;
+                if (f & (1 << c))
+                        continue;
+                qx0 = (c == 0 || c == 2) ? x0 : (x0 + 32768L);
+                qy0 = (c == 0 || c == 1) ? y0 : (y0 + 32768L);
+                if (IsInsideAABBFootprint(ob->x, ob->y, qx0, qx0 + 32768L, qy0, qy0 + 32768L, pad))
+                        return false;
+        }
+        return true;
+}
+
 boolean TryMove (objtype *ob)
 {
         int                     xl,yl,xh,yh,x,y;
@@ -848,7 +1158,31 @@ boolean TryMove (objtype *ob)
 									break;
 							}
 						}
-						else return false;
+						else if (opt_high_ceil &&
+						         !(tileheight[x][y].flags2 & TH2_HANGING) &&
+						         tileheight[x][y].sp_topz < tileheight[x][y].ceilz &&
+						         tileheight[x][y].ceilz - tileheight[x][y].sp_topz >= MIN_HEADROOM &&
+						         ob->z >= tileheight[x][y].sp_topz - MAX_STEP_UP)
+						{
+							// Short special block/pillar (e.g. +32): jumpable top surface
+						}
+						else if (tileheight[x][y].special == CELL_DIAG45)
+						{
+							if (!CanPassDiag45(ob, x, y))
+								return false;
+						}
+						else if (tileheight[x][y].special == CELL_BEVEL50)
+						{
+							if (!CanPassBevel50(ob, x, y))
+								return false;
+						}
+						else if (tileheight[x][y].special == CELL_BEVEL_CURVE)
+						{
+							if (!CanPassBevelCurve(ob, x, y))
+								return false;
+						}
+						else
+							return false;
 					}
 					if (!check || check >= objlist)
 					{
@@ -856,23 +1190,70 @@ boolean TryMove (objtype *ob)
 						long cx = ob->x, cy = ob->y;
 						int cur_tx = (int)(ob->x >> TILESHIFT);
 						int cur_ty = (int)(ob->y >> TILESHIFT);
-						short fz, cz, eff_z = ob->z;
-						if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8 || sp == CELL_SLOPE ||
+						short fz, cz, eff_z = ob->z, max_step = MAX_STEP_UP;
+						if (IsOpenSpecialType(sp) && !CanPassQuarterShape(ob, x, y))
+							return false;
+						if (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
+						    sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
+						    sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE ||
 						    (tileheight[x][y].flags & TH_SLOPE_CEIL))
 						{
 							long tx0 = (long)x << TILESHIFT, ty0 = (long)y << TILESHIFT;
 							if (cx < tx0) cx = tx0; else if (cx > tx0 + 0xffffL) cx = tx0 + 0xffffL;
 							if (cy < ty0) cy = ty0; else if (cy > ty0 + 0xffffL) cy = ty0 + 0xffffL;
 						}
-						cz = opt_high_ceil ? ((tileheight[x][y].flags & TH_SKY) ? 1000 : GetPointTileCeilZ(x, y, cx, cy)) : TILE_UNIT_HEIGHT;
+						cz = opt_high_ceil ? ((tileheight[x][y].flags & TH_SKY) ? 1000 : GetPointTileCeilZ(x, y, cx, cy))
+						                   : TILE_UNIT_HEIGHT;
 						if (opt_high_ceil && !(tileheight[x][y].flags & TH_SKY) && (tileheight[x][y].flags & TH_ARCH_CUTOUT))
 							cz += 32;
-						if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8 || sp == CELL_SLOPE)
+						if ((sp == CELL_BRIDGE || sp == CELL_TRAPDOOR) && IsInsideQuarterFootprint(ob, x, y))
+						{
+							short top_z = opt_high_ceil ? tileheight[x][y].sp_topz : TILE_UNIT_HEIGHT;
+							short bot_z = (short)(top_z - 8);
+							if (ob->z >= top_z - MAX_STEP_UP)
+								fz = top_z;
+							else
+							{
+								fz = opt_high_ceil ? tileheight[x][y].floorz : 0;
+								if (bot_z < cz) cz = bot_z;
+							}
+						}
+						else if (opt_high_ceil && sp == CELL_QUARTERBOX && (tilefillet[x][y] & 0x60) &&
+						         !(tileheight[x][y].flags2 & TH2_HANGING) && IsInsideQuarterFootprint(ob, x, y))
+						{
+							short base_fz = tileheight[x][y].floorz;
+							short top_z = tileheight[x][y].sp_topz;
+							short bot_z = (short)(top_z - (TILE_UNIT_HEIGHT / 2));
+							if (bot_z < base_fz) bot_z = base_fz;
+							if (bot_z > base_fz)
+							{
+								if (ob->z >= top_z - MAX_STEP_UP)
+									fz = top_z;
+								else
+								{
+									fz = base_fz;
+									if (bot_z < cz) cz = bot_z;
+								}
+							}
+							else if (ob->z >= top_z - MAX_STEP_UP)
+								fz = top_z;
+							else
+								fz = base_fz;
+						}
+						else if (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
+						    sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
+						    sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE)
 							fz = GetPointTileFloorZ(x, y, cx, cy);
+						else if (opt_high_ceil && tilemap[x][y] != 0 && !(tilemap[x][y] & 0x80) &&
+						         !(tileheight[x][y].flags2 & TH2_HANGING) &&
+						         tileheight[x][y].sp_topz < tileheight[x][y].ceilz)
+							fz = tileheight[x][y].sp_topz;
 						else
-							fz = tileheight[x][y].floorz;
+							fz = opt_high_ceil ? tileheight[x][y].floorz : 0;
 						if (cur_tx >= 0 && cur_tx < mapwidth && cur_ty >= 0 && cur_ty < mapheight &&
-						    tileheight[cur_tx][cur_ty].special == CELL_SLOPE)
+						    (tileheight[cur_tx][cur_ty].special == CELL_SLOPE ||
+						     tileheight[cur_tx][cur_ty].special == CELL_STAIR_8 ||
+						     tileheight[cur_tx][cur_ty].special == CELL_STAIR_STEEP32))
 						{
 							long otx0 = (long)cur_tx << TILESHIFT, oty0 = (long)cur_ty << TILESHIFT;
 							long px = (x > cur_tx) ? (otx0 + 0xffffL) : ((x < cur_tx) ? otx0 : ob->x);
@@ -881,17 +1262,28 @@ boolean TryMove (objtype *ob)
 							if (ramp_z > eff_z && ramp_z - ob->z <= 32)
 								eff_z = ramp_z;
 						}
-						if (fz - eff_z > MAX_STEP_UP || cz - fz < MIN_HEADROOM || cz - ob->z < MIN_HEADROOM)
+						if (sp == CELL_STAIR_STEEP32 || sp == CELL_STAIR_8 ||
+						    (cur_tx >= 0 && cur_tx < mapwidth && cur_ty >= 0 && cur_ty < mapheight &&
+						     (tileheight[cur_tx][cur_ty].special == CELL_STAIR_STEEP32 ||
+						      tileheight[cur_tx][cur_ty].special == CELL_STAIR_8)))
+							max_step = 32;
 						{
-							if (clip_has_ref && ob == player)
+							short chk_z = ob->z;
+							if ((tileheight[x][y].flags & TH_SLOPE_CEIL) &&
+							    ob->vz <= 0 && ob->z > fz && ob->z - fz <= 32)
+								chk_z = fz;
+							if (fz - eff_z > max_step || cz - fz < MIN_HEADROOM || cz - chk_z < MIN_HEADROOM)
 							{
-								long old_d2 = DistSqToTileRect(clip_ref_x, clip_ref_y, x, y);
-								long new_d2 = DistSqToTileRect(ob->x, ob->y, x, y);
-								long pad = (long)(PLAYERSIZE >> 8);
-								if (old_d2 <= pad * pad * 2L && new_d2 >= old_d2)
-									continue;
+								if (clip_has_ref && ob == player)
+								{
+									long old_d2 = DistSqToTileRect(clip_ref_x, clip_ref_y, x, y);
+									long new_d2 = DistSqToTileRect(ob->x, ob->y, x, y);
+									long pad = (long)(PLAYERSIZE >> 8);
+									if (old_d2 <= pad * pad * 2L && new_d2 >= old_d2)
+										continue;
+								}
+								return false;
 							}
-							return false;
 						}
 					}
 				}
@@ -925,6 +1317,35 @@ boolean TryMove (objtype *ob)
                         }
                 }
 
+        /* Custom-positioned / special-cell blocking static props */
+        {
+                statobj_t *st;
+                for (st = &statobjlist[0]; st < laststatobj; st++)
+                {
+                        short sz;
+                        long dx, dy;
+                        if (st->shapenum < 0 || (st->custom_pos & 5) != 5)
+                                continue;
+                        dx = ob->x - st->wx;
+                        dy = ob->y - st->wy;
+                        if (dx < -0x7800L || dx > 0x7800L || dy < -0x7800L || dy > 0x7800L)
+                                continue;
+                        sz = GetSpriteSupportZ(st->wx, st->wy, st->z_mode, false);
+                        if (ob->z >= sz + 56 || ob->z + MIN_HEADROOM <= sz)
+                                continue;
+                        if (clip_has_ref && ob == player)
+                        {
+                                long odx = (clip_ref_x - st->wx) >> 8;
+                                long ody = (clip_ref_y - st->wy) >> 8;
+                                long ndx = dx >> 8;
+                                long ndy = dy >> 8;
+                                if (ndx * ndx + ndy * ndy >= odx * odx + ody * ody)
+                                        continue;
+                        }
+                        return false;
+                }
+        }
+
         return true;
 }
 
@@ -937,7 +1358,73 @@ boolean TryMove (objtype *ob)
 ===================
 */
 
-void ClipMove (objtype *ob, long xmove, long ymove)
+static short CalcGroundZ (const objtype *ob)
+{
+        int xl = (ob->x - PLAYERSIZE) >> TILESHIFT;
+        int yl = (ob->y - PLAYERSIZE) >> TILESHIFT;
+        int xh = (ob->x + PLAYERSIZE) >> TILESHIFT;
+        int yh = (ob->y + PLAYERSIZE) >> TILESHIFT;
+        int cur_tx = (int)(ob->x >> TILESHIFT);
+        int cur_ty = (int)(ob->y >> TILESHIFT);
+        int tx, ty;
+        short ground_z = -32000;
+
+        if (xl < 0) xl = 0;
+        if (yl < 0) yl = 0;
+        if (xh >= mapwidth) xh = mapwidth - 1;
+        if (yh >= mapheight) yh = mapheight - 1;
+        if (cur_tx < 0) cur_tx = 0; else if (cur_tx >= mapwidth) cur_tx = mapwidth - 1;
+        if (cur_ty < 0) cur_ty = 0; else if (cur_ty >= mapheight) cur_ty = mapheight - 1;
+
+        for (ty = yl; ty <= yh; ty++)
+        {
+                for (tx = xl; tx <= xh; tx++)
+                {
+                        byte sp = tileheight[tx][ty].special;
+                        if (tilemap[tx][ty] == 0 || (tilemap[tx][ty] & 0x80))
+                        {
+                                short fz, max_g_up;
+                                if (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
+                                    sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
+                                    sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE)
+                                {
+                                        long cx = ob->x, cy = ob->y;
+                                        long tx0 = (long)tx << TILESHIFT, ty0 = (long)ty << TILESHIFT;
+                                        if (cx < tx0) cx = tx0; else if (cx > tx0 + 0xffffL) cx = tx0 + 0xffffL;
+                                        if (cy < ty0) cy = ty0; else if (cy > ty0 + 0xffffL) cy = ty0 + 0xffffL;
+                                        fz = GetPointTileFloorZ(tx, ty, cx, cy);
+                                }
+                                else
+                                        fz = opt_high_ceil ? tileheight[tx][ty].floorz : 0;
+
+                                if (opt_high_ceil && IsOpenSpecialType(sp) &&
+                                    !(tileheight[tx][ty].flags2 & TH2_HANGING) &&
+                                    tileheight[tx][ty].sp_topz < tileheight[tx][ty].ceilz &&
+                                    tileheight[tx][ty].sp_topz > fz &&
+                                    tileheight[tx][ty].sp_topz <= ob->z + MAX_STEP_UP &&
+                                    IsInsideQuarterFootprint(ob, tx, ty))
+                                        fz = tileheight[tx][ty].sp_topz;
+
+                                max_g_up = (sp == CELL_STAIR_STEEP32 || sp == CELL_STAIR_8) ? 32 : MAX_STEP_UP;
+                                if (fz <= ob->z + max_g_up && fz > ground_z)
+                                        ground_z = fz;
+                        }
+                        else if (opt_high_ceil && !(tilemap[tx][ty] & 0x80) && tilemap[tx][ty] != 64 &&
+                                 !(tileheight[tx][ty].flags2 & TH2_HANGING) &&
+                                 tileheight[tx][ty].sp_topz < tileheight[tx][ty].ceilz &&
+                                 tileheight[tx][ty].sp_topz <= ob->z + MAX_STEP_UP &&
+                                 tileheight[tx][ty].sp_topz > ground_z)
+                        {
+                                ground_z = tileheight[tx][ty].sp_topz;
+                        }
+                }
+        }
+        if (ground_z == -32000)
+                ground_z = opt_high_ceil ? tileheight[cur_tx][cur_ty].floorz : 0;
+        return ground_z;
+}
+
+static boolean ClipStep (objtype *ob, long xmove, long ymove, boolean *hit_wall)
 {
         long    basex,basey;
 
@@ -956,7 +1443,7 @@ void ClipMove (objtype *ob, long xmove, long ymove)
         if (TryMove (ob))
         {
                 clip_has_ref = false;
-                return;
+                return true;
         }
 
 #ifndef REMDEBUG
@@ -965,19 +1452,18 @@ void ClipMove (objtype *ob, long xmove, long ymove)
                         && ob->y < (((long)(mapheight-1))<<TILESHIFT) )
         {
                 clip_has_ref = false;
-                return;         // walk through walls
+                return true;            // walk through walls
         }
 #endif
 
-        if (!SD_SoundPlaying())
-                SD_PlaySound (HITWALLSND);
+        *hit_wall = true;
 
         ob->x = basex+xmove;
         ob->y = basey;
         if (TryMove (ob))
         {
                 clip_has_ref = false;
-                return;
+                return true;
         }
 
         ob->x = basex;
@@ -985,12 +1471,71 @@ void ClipMove (objtype *ob, long xmove, long ymove)
         if (TryMove (ob))
         {
                 clip_has_ref = false;
-                return;
+                return true;
         }
 
         ob->x = basex;
         ob->y = basey;
         clip_has_ref = false;
+        return false;
+}
+
+void ClipMove (objtype *ob, long xmove, long ymove)
+{
+        long maxd = (xmove < 0 ? -xmove : xmove);
+        long maxy = (ymove < 0 ? -ymove : ymove);
+        int nsteps, i;
+        long prevx = 0, prevy = 0;
+        boolean hit_wall = false;
+        boolean track_z = false;
+
+        if (maxy > maxd) maxd = maxy;
+        nsteps = (maxd > 0x3000L) ? (int)((maxd + 0x2FFFL) / 0x3000L) : 1;
+        if (nsteps > 8) nsteps = 8;
+
+        if (ob == player && ob->vz == 0)
+        {
+                short start_gz = CalcGroundZ(ob);
+                if (ob->z <= start_gz + 2)
+                        track_z = true;
+        }
+
+        for (i = 1; i <= nsteps; i++)
+        {
+                long tx = (xmove * (long)i) / (long)nsteps;
+                long ty = (ymove * (long)i) / (long)nsteps;
+                long sx = tx - prevx;
+                long sy = ty - prevy;
+                int old_tx, old_ty;
+                prevx = tx;
+                prevy = ty;
+                old_tx = (int)(ob->x >> TILESHIFT);
+                old_ty = (int)(ob->y >> TILESHIFT);
+
+                if (!ClipStep(ob, sx, sy, &hit_wall))
+                        break;
+
+                if (track_z)
+                {
+                        short gz = CalcGroundZ(ob);
+                        int new_tx = (int)(ob->x >> TILESHIFT);
+                        int new_ty = (int)(ob->y >> TILESHIFT);
+                        boolean on_slope =
+                                ((unsigned)old_tx < (unsigned)mapwidth && (unsigned)old_ty < (unsigned)mapheight &&
+                                 tileheight[old_tx][old_ty].special == CELL_SLOPE) ||
+                                ((unsigned)new_tx < (unsigned)mapwidth && (unsigned)new_ty < (unsigned)mapheight &&
+                                 tileheight[new_tx][new_ty].special == CELL_SLOPE);
+                        if (gz > ob->z && gz <= ob->z + MAX_STEP_UP)
+                                ob->z = gz;
+                        else if (on_slope && gz < ob->z && ob->z - gz <= 32)
+                                ob->z = gz;
+                        else if (gz < ob->z)
+                                track_z = false;
+                }
+        }
+
+        if (hit_wall && !SD_SoundPlaying())
+                SD_PlaySound (HITWALLSND);
 }
 
 //==========================================================================
@@ -1038,8 +1583,8 @@ void Thrust (int angle, long speed)
 //
 // moving bounds speed
 //
-        if (speed >= MINDIST*2)
-                speed = MINDIST*2-1;
+        if (speed >= (0x5800l*2))
+                speed = (0x5800l*2)-1;
 
         xmove = FixedMul(speed,costable[angle]);
         ymove = -FixedMul(speed,sintable[angle]);
@@ -1166,6 +1711,12 @@ void Cmd_Use (void)
                 buttonheld[bt_use] = true;
                 OperateDoor (doornum & ~0x80);
         }
+        else if (!buttonheld[bt_use] && checkx >= 0 && checkx < mapwidth &&
+                 checky >= 0 && checky < mapheight && trapdoor_map[checkx][checky] > 0)
+        {
+                buttonheld[bt_use] = true;
+                TriggerTrapdoor(trapdoor_map[checkx][checky] - 1, true);
+        }
         else
                 SD_PlaySound (DONOTHINGSND);
 }
@@ -1188,6 +1739,95 @@ void Cmd_Use (void)
 ===============
 */
 
+void ResetTeleporterState (void)
+{
+        if (player)
+        {
+                int ptx = (int)player->tilex;
+                int pty = (int)player->tiley;
+                if (ptx >= 0 && ptx < mapwidth && pty >= 0 && pty < mapheight &&
+                    teleport_map[ptx][pty].active)
+                {
+                        teleport_lock_tx = ptx;
+                        teleport_lock_ty = pty;
+                        return;
+                }
+        }
+        teleport_lock_tx = -1;
+        teleport_lock_ty = -1;
+}
+
+void CheckPlayerTeleport (void)
+{
+        int ptx, pty, dx, dy;
+        const teleport_t *tp;
+        word atile;
+
+        if (!player)
+                return;
+        ptx = (int)player->tilex;
+        pty = (int)player->tiley;
+        if (ptx < 0 || ptx >= mapwidth || pty < 0 || pty >= mapheight)
+                return;
+
+        ptx = player->tilex;
+        pty = player->tiley;
+        if (teleport_lock_tx >= 0)
+        {
+                if (ptx == teleport_lock_tx && pty == teleport_lock_ty)
+                        return;
+                teleport_lock_tx = -1;
+                teleport_lock_ty = -1;
+        }
+
+        tp = &teleport_map[ptx][pty];
+        if (!tp->active)
+                return;
+
+        dx = tp->dest_x;
+        dy = tp->dest_y;
+        if (dx < 0 || dx >= mapwidth || dy < 0 || dy >= mapheight)
+                return;
+        if (tilemap[dx][dy] != 0 && !(tilemap[dx][dy] & 0x80))
+                return;
+
+        if (tp->fizzle == 1)
+        {
+                FinishPaletteShifts ();
+                vbuf += screenofs;
+                VW_Bar (0, 0, viewwidth, viewheight, 167);
+                FizzleFade ((long)vbuf - 0xa0000, (long)vdisp - 0xa0000 + screenofs,
+                            viewwidth, viewheight, 28, false);
+                vbuf -= screenofs;
+                fizzlein = true;
+        }
+        else if (tp->fizzle == 2)
+        {
+                FinishPaletteShifts ();
+                fizzlein = true;
+        }
+
+        player->x = ((long)dx << TILESHIFT) + 0x8000L;
+        player->y = ((long)dy << TILESHIFT) + 0x8000L;
+        player->tilex = (short)dx;
+        player->tiley = (short)dy;
+        player->z = opt_high_ceil ? tileheight[dx][dy].floorz : 0;
+        player->vz = 0;
+        player_eye_z = player->z + 32;
+        cam_eye_x = player->x;
+        cam_eye_y = player->y;
+        cam_eye_z = player_eye_z;
+        cam_blend = 0;
+        plux = (word)(player->x >> UNSIGNEDSHIFT);
+        pluy = (word)(player->y >> UNSIGNEDSHIFT);
+        atile = *(mapsegs[0] + (dy << mapshift) + dx);
+        if (atile >= AREATILE && atile < AREATILE + NUMAREAS)
+                player->areanumber = (byte)(atile - AREATILE);
+
+        teleport_lock_tx = dx;
+        teleport_lock_ty = dy;
+}
+
 void SpawnPlayer (int tilex, int tiley, int dir)
 {
         player->obclass = playerobj;
@@ -1205,6 +1845,7 @@ void SpawnPlayer (int tilex, int tiley, int dir)
         Thrust (0,0);                           // set some variables
 
         InitAreas ();
+        ResetTeleporterState ();
 }
 
 
@@ -1401,6 +2042,7 @@ void    T_Attack (objtype *ob)
         pluy = (word) (player->y >> UNSIGNEDSHIFT);
         player->tilex = (short)(player->x >> TILESHIFT);                // scale to tile values
         player->tiley = (short)(player->y >> TILESHIFT);
+        CheckPlayerTeleport ();
 
 //
 // change frame and fire
@@ -1526,12 +2168,13 @@ static void UpdateThirdPersonCamera (objtype *ob)
         short target_blend;
         long smooth_b;
 
-        if (opt_thirdperson && opt_high_ceil &&
+        if (opt_thirdperson &&
             tx > 0 && tx < mapwidth - 1 && ty > 0 && ty < mapheight - 1 &&
             tilemap[tx][ty] == 0 && !(tileheight[tx][ty].flags & TH_ARCH_CUTOUT))
         {
-                boolean sky = ((tileheight[tx][ty].flags & TH_SKY) != 0);
-                if (sky || (tileheight[tx][ty].ceilz - ob->z >= 88))
+                boolean sky = opt_high_ceil && ((tileheight[tx][ty].flags & TH_SKY) != 0);
+                short cur_cz = opt_high_ceil ? tileheight[tx][ty].ceilz : TILE_UNIT_HEIGHT;
+                if (sky || (cur_cz - ob->z >= 64))
                 {
                         boolean has_room_3x3 = false;
                         int bx0, by0;
@@ -1547,10 +2190,11 @@ static void UpdateThirdPersonCamera (objtype *ob)
                                                 for (iy = 0; iy < 3; iy++)
                                                 {
                                                         int cx = bx0 + ix, cy = by0 + iy;
+                                                        short n_cz = opt_high_ceil ? tileheight[cx][cy].ceilz : TILE_UNIT_HEIGHT;
                                                         if (tilemap[cx][cy] == 0 &&
                                                             !(tileheight[cx][cy].flags & TH_ARCH_CUTOUT) &&
-                                                            ((tileheight[cx][cy].flags & TH_SKY) ||
-                                                             (tileheight[cx][cy].ceilz - ob->z >= 88)))
+                                                            ((opt_high_ceil && (tileheight[cx][cy].flags & TH_SKY)) ||
+                                                             (n_cz - ob->z >= 64)))
                                                                 ok_cnt++;
                                                 }
                                         }
@@ -1567,13 +2211,15 @@ static void UpdateThirdPersonCamera (objtype *ob)
                                         for (dy_n = -1; dy_n <= 1; dy_n++)
                                         {
                                                 int ntx, nty;
+                                                short n_cz;
                                                 if ((dx_n && dy_n) || (!dx_n && !dy_n))
                                                         continue;
                                                 ntx = tx + dx_n;
                                                 nty = ty + dy_n;
+                                                n_cz = opt_high_ceil ? tileheight[ntx][nty].ceilz : TILE_UNIT_HEIGHT;
                                                 if (tilemap[ntx][nty] == 0 &&
-                                                    !(tileheight[ntx][nty].flags & TH_SKY) &&
-                                                    (tileheight[ntx][nty].ceilz - ob->z < 88))
+                                                    !(opt_high_ceil && (tileheight[ntx][nty].flags & TH_SKY)) &&
+                                                    (n_cz - ob->z < 64))
                                                         tight_adj = true;
                                         }
                                 }
@@ -1708,57 +2354,35 @@ void    T_Player (objtype *ob)
         pluy = (word) (player->y >> UNSIGNEDSHIFT);
         player->tilex = (short)(player->x >> TILESHIFT);                // scale to tile values
         player->tiley = (short)(player->y >> TILESHIFT);
+        CheckPlayerTeleport ();
 
         {
-                int xl = (ob->x - PLAYERSIZE) >> TILESHIFT;
-                int yl = (ob->y - PLAYERSIZE) >> TILESHIFT;
-                int xh = (ob->x + PLAYERSIZE) >> TILESHIFT;
-                int yh = (ob->y + PLAYERSIZE) >> TILESHIFT;
-                int tx, ty;
-                short ground_z = -32000;
+                short ground_z = CalcGroundZ(ob);
                 short target_eye;
 
-                if (xl < 0) xl = 0;
-                if (yl < 0) yl = 0;
-                if (xh >= mapwidth) xh = mapwidth - 1;
-                if (yh >= mapheight) yh = mapheight - 1;
-
-                for (ty = yl; ty <= yh; ty++)
+                if (opt_high_ceil && (Keyboard[sc_J] || Keyboard[sc_E]) && ob->vz == 0 && ob->z <= ground_z)
                 {
-                        for (tx = xl; tx <= xh; tx++)
-                        {
-                                if (tilemap[tx][ty] == 0 || (tilemap[tx][ty] & 0x80))
-                                {
-                                        byte sp = tileheight[tx][ty].special;
-                                        short fz;
-                                        if (sp == CELL_STAIR1_4 || sp == CELL_STAIR5_8 || sp == CELL_SLOPE)
-                                        {
-                                                long cx = ob->x, cy = ob->y;
-                                                long tx0 = (long)tx << TILESHIFT, ty0 = (long)ty << TILESHIFT;
-                                                if (cx < tx0) cx = tx0; else if (cx > tx0 + 0xffffL) cx = tx0 + 0xffffL;
-                                                if (cy < ty0) cy = ty0; else if (cy > ty0 + 0xffffL) cy = ty0 + 0xffffL;
-                                                fz = GetPointTileFloorZ(tx, ty, cx, cy);
-                                        }
-                                        else
-                                                fz = tileheight[tx][ty].floorz;
-                                        if (fz <= ob->z + MAX_STEP_UP && fz > ground_z)
-                                                ground_z = fz;
-                                }
-                        }
+                        short head_cz = (tileheight[ob->tilex][ob->tiley].flags & TH_SKY)
+                                        ? 1000 : GetPointTileCeilZ(ob->tilex, ob->tiley, ob->x, ob->y);
+                        if (head_cz - ob->z >= 64)
+                                ob->vz = 11; // peak +36 units in 12 tics: Run+Jump crosses 64-unit gap, lands on +32, cannot reach +64
                 }
-                if (ground_z == -32000)
-                        ground_z = tileheight[ob->tilex][ob->tiley].floorz;
 
-                if (ob->z > ground_z)
+                if (ob->z > ground_z || ob->vz > 0)
                 {
                         short dt = (short)(tics > 0 ? tics : 1);
-                        ob->vz -= (short)(2 * dt);
-                        if (ob->vz < -16) ob->vz = -16;
-                        ob->z += (short)(ob->vz * dt);
-                        if (ob->z <= ground_z)
+                        short st;
+                        for (st = 0; st < dt; st++)
                         {
-                                ob->z = ground_z;
-                                ob->vz = 0;
+                                ob->z += ob->vz;
+                                ob->vz -= 2;
+                                if (ob->vz < -14) ob->vz = -14;
+                                if (ob->z <= ground_z && ob->vz <= 0)
+                                {
+                                        ob->z = ground_z;
+                                        ob->vz = 0;
+                                        break;
+                                }
                         }
                 }
                 else if (ob->z < ground_z)

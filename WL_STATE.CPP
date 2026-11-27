@@ -1039,8 +1039,10 @@ static boolean IsDoorBlockingLine (unsigned doornum, int tx, int ty, unsigned in
 {
         byte sp = tileheight[tx][ty].special;
         word pos = doorposition[doornum];
-        if (sp == CELL_DOOR_TOP || sp == CELL_DOOR_SWING)
+        if (sp == CELL_DOOR_TOP || sp == CELL_DOOR_SWING || sp == CELL_DOOR_PIVOT)
                 return (pos < 0x8000u);
+        if (sp == CELL_DOOR_REVOLVE)
+                return (doorobjlist[doornum].action == dr_closed && pos == 0);
         if (sp == CELL_DOOR_SPLIT)
         {
                 unsigned half = pos >> 9;

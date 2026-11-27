@@ -56,7 +56,7 @@ CP_iteminfo
         SndItems={SM_X,SM_Y1,12,0,52},
         LSItems={LSM_X,LSM_Y,10,0,24},
         CtlItems={CTL_X,CTL_Y,6,-1,56},
-        GfxItems={CTL_X,CTL_Y-14,9,0,56},
+        GfxItems={CTL_X,CTL_Y-46,12,0,56},
         CusItems={8,CST_Y+13*2,9,-1,0},
         NewEitems={NE_X,NE_Y,11,0,88},
         NewItems={NM_X,NM_Y,4,2,24};
@@ -2071,20 +2071,23 @@ CP_itemtype GfxMenu[] =
         {1, "Fog",          0},
         {1, "Room Light",   0},
         {1, "Floors",       0},
-        {1, "2nd Floor",    0},
+        {1, "Multifloors",  0},
         {1, "Volta",        0},
-        {1, "Slate",        0}
+        {1, "Slate",        0},
+        {1, "3rd Person",   0},
+        {1, "Shadows",      0},
+        {1, "Lights",       0}
 };
 
 void DrawGfxMenu(void)
 {
         int x, y;
-        int gy = CTL_Y - 14;
+        int gy = CTL_Y - 46;
 
         ClearMScreen();
         DrawStripes(10);
         VWB_DrawPic(112, 184, C_MOUSELBACKPIC);
-        DrawWindow(CTL_X - 8, gy - 5, CTL_W, 9 * 13 + 12, BKGDCOLOR);
+        DrawWindow(CTL_X - 8, gy - 5, CTL_W, 12 * 13 + 6, BKGDCOLOR);
 
         WindowX = 0;
         WindowW = 320;
@@ -2116,6 +2119,15 @@ void DrawGfxMenu(void)
 
         y = gy + 3 + 104;
         VWB_DrawPic(x, y, (opt_vault == 2) ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + 117;
+        VWB_DrawPic(x, y, opt_thirdperson ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + 130;
+        VWB_DrawPic(x, y, opt_shadows ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + 143;
+        VWB_DrawPic(x, y, opt_lights ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
 
         DrawMenuGun(&GfxItems);
         VW_UpdateScreen();
@@ -2176,6 +2188,21 @@ int CP_Graphics(int)
                                 break;
                         case 8:
                                 opt_vault = (opt_vault == 2) ? 0 : 2;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 9:
+                                opt_thirdperson = (boolean)!opt_thirdperson;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 10:
+                                opt_shadows = (boolean)!opt_shadows;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 11:
+                                opt_lights = (boolean)!opt_lights;
                                 DrawGfxMenu();
                                 ShootSnd();
                                 break;

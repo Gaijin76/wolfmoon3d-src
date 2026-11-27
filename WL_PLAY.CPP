@@ -269,6 +269,8 @@ void PollKeyboardButtons (void)
         for (i=0;i<NUMBUTTONS;i++)
                 if (Keyboard[buttonscan[i]])
                         buttonstate[i] = true;
+        if (Keyboard[sc_LShift])
+                buttonstate[bt_run] = true;
 }
 
 

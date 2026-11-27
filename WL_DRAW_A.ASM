@@ -275,8 +275,8 @@ _AsmDrawPlaneRow proc near
         sub     eax, AREATILE
         cmp     eax, NUMAREAS
         jae     @@pr_draw
-        mov     ecx, [esp + 60]         ; area_ftex
-        mov     esi, [ecx + eax * 4]
+        mov     esi, [esp + 84]         ; tile_ftex
+        mov     esi, [esi + ecx * 4]
         mov     ecx, [esp + 64]         ; area_dark
         cmp     byte ptr [ecx + eax], 0
         mov     ebp, [esp + 68]         ; lit_slut

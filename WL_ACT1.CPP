@@ -114,6 +114,14 @@ struct
 {-1}                                                    // terminator
 };
 
+short GetStaticSpritePic (int stat_idx)
+{
+        int cnt = (int)(sizeof(statinfo) / sizeof(statinfo[0])) - 1;
+        if (stat_idx < 0 || stat_idx >= cnt)
+                return -1;
+        return statinfo[stat_idx].picnum;
+}
+
 /*
 ===============
 =
@@ -137,17 +145,35 @@ void InitStaticList (void)
 ===============
 */
 
-void SpawnStatic (int tilex, int tiley, int type)
+void SpawnStaticAt (fixed wx, fixed wy, int type, byte z_mode, byte rot_lock, boolean is_custom)
 {
+        int tilex = (int)(wx >> TILESHIFT);
+        int tiley = (int)(wy >> TILESHIFT);
+        boolean at_center;
+        if (tilex < 0) tilex = 0; else if (tilex >= mapwidth) tilex = mapwidth - 1;
+        if (tiley < 0) tiley = 0; else if (tiley >= mapheight) tiley = mapheight - 1;
+        at_center = (((wx & 0xffffL) == 0x8000L) && ((wy & 0xffffL) == 0x8000L));
+
         laststatobj->shapenum = statinfo[type].picnum;
-        laststatobj->tilex = tilex;
-        laststatobj->tiley = tiley;
+        laststatobj->tilex = (byte)tilex;
+        laststatobj->tiley = (byte)tiley;
         laststatobj->visspot = &spotvis[tilex][tiley];
+        laststatobj->wx = wx;
+        laststatobj->wy = wy;
+        laststatobj->wz = 0;
+        laststatobj->rot_lock = rot_lock;
+        laststatobj->z_mode = z_mode;
+        laststatobj->custom_pos = (byte)((is_custom || !at_center || rot_lock != 0 || z_mode != 0) ? 1 : 0);
+        if (z_mode != 0)
+                laststatobj->custom_pos |= 2;
 
         switch (statinfo[type].type)
         {
         case block:
-                actorat[tilex][tiley] = (objtype *) 64;          // consider it a blocking tile
+                laststatobj->custom_pos |= 4;
+                if (!(laststatobj->custom_pos & 1) && tilemap[tilex][tiley] == 0 &&
+                    tileheight[tilex][tiley].special == CELL_NORMAL)
+                        actorat[tilex][tiley] = (objtype *) 64;          // classic blocking tile
         case dressing:
                 laststatobj->flags = 0;
                 break;
@@ -182,6 +208,36 @@ void SpawnStatic (int tilex, int tiley, int type)
 
         if (laststatobj == &statobjlist[MAXSTATS])
                 Quit ("Too many static objects!\n");
+}
+
+void SpawnStatic (int tilex, int tiley, int type)
+{
+        fixed wx = ((long)tilex << TILESHIFT) + 0x8000L;
+        fixed wy = ((long)tiley << TILESHIFT) + 0x8000L;
+        boolean need_custom = false;
+        if ((unsigned)tilex < (unsigned)mapwidth && (unsigned)tiley < (unsigned)mapheight)
+        {
+                byte sp = tileheight[tilex][tiley].special;
+                if (tilemap[tilex][tiley] != 0 || sp != CELL_NORMAL)
+                        need_custom = true;
+                if (sp == CELL_WALL_NICHE)
+                {
+                        int ndir = (tileheight[tilex][tiley].flags & TH_DIR_MASK) >> 1;
+                        if (ndir == 0)      wy = ((long)tiley << TILESHIFT) + 0x4000L;
+                        else if (ndir == 1) wx = ((long)tilex << TILESHIFT) + 0xC000L;
+                        else if (ndir == 2) wy = ((long)tiley << TILESHIFT) + 0xC000L;
+                        else                wx = ((long)tilex << TILESHIFT) + 0x4000L;
+                }
+                else if (sp == CELL_DIAG45)
+                {
+                        byte df = tilefillet[tilex][tiley];
+                        if (df == FILLET_NW)      { wx = ((long)tilex << TILESHIFT) + 0xB800L; wy = ((long)tiley << TILESHIFT) + 0xB800L; }
+                        else if (df == FILLET_NE) { wx = ((long)tilex << TILESHIFT) + 0x4800L; wy = ((long)tiley << TILESHIFT) + 0xB800L; }
+                        else if (df == FILLET_SW) { wx = ((long)tilex << TILESHIFT) + 0xB800L; wy = ((long)tiley << TILESHIFT) + 0x4800L; }
+                        else if (df == FILLET_SE) { wx = ((long)tilex << TILESHIFT) + 0x4800L; wy = ((long)tiley << TILESHIFT) + 0x4800L; }
+                }
+        }
+        SpawnStaticAt (wx, wy, type, 0, 0, need_custom);
 }
 
 
@@ -236,6 +292,12 @@ void PlaceItemType (int itemtype, int tilex, int tiley)
         spot->tilex = tilex;
         spot->tiley = tiley;
         spot->visspot = &spotvis[tilex][tiley];
+        spot->wx = ((long)tilex << TILESHIFT) + 0x8000L;
+        spot->wy = ((long)tiley << TILESHIFT) + 0x8000L;
+        spot->wz = 0;
+        spot->rot_lock = 0;
+        spot->z_mode = 0;
+        spot->custom_pos = 0;
         spot->flags = FL_BONUS;
         spot->itemnumber = statinfo[type].type;
 }
@@ -415,9 +477,12 @@ void OpenDoor (int door)
         {
                 int dtx = doorobjlist[door].tilex;
                 int dty = doorobjlist[door].tiley;
-                if (tileheight[dtx][dty].special == CELL_DOOR_SWING)
+                byte dsp = tileheight[dtx][dty].special;
+                if (dsp == CELL_DOOR_SWING || dsp == CELL_DOOR_PIVOT)
                 {
-                        doorswingdir[door] = (dooredge[door] == 0) ? -1 : 1;
+                        doorswingdir[door] = (dsp == CELL_DOOR_PIVOT && dooredge[door] == 2)
+                                             ? 0 : ((dooredge[door] == 0) ? -1 : 1);
+                        if (doorswingdir[door] != 0)
                         {
                                 int ax = doorobjlist[door].vertical ? (dtx + doorswingdir[door]) : dtx;
                                 int ay = doorobjlist[door].vertical ? dty : (dty + doorswingdir[door]);
@@ -560,6 +625,10 @@ void OperateDoor (int door)
 
 void DoorOpen (int door)
 {
+        int dtx = doorobjlist[door].tilex;
+        int dty = doorobjlist[door].tiley;
+        if (tileheight[dtx][dty].special == CELL_DOOR_REVOLVE)
+                doorposition[door] = (word)(doorposition[door] + (tics << 8));
         if ( (doorobjlist[door].ticcount += (short) tics) >= OPENTICS)
                 CloseDoor (door);
 }
@@ -618,13 +687,27 @@ void DoorOpening (int door)
 //
 // slide the door by an adaptive amount
 //
-        position += tics<<10;
         {
                 int dtx = doorobjlist[door].tilex;
                 int dty = doorobjlist[door].tiley;
                 byte dsp = tileheight[dtx][dty].special;
+                if (dsp == CELL_DOOR_REVOLVE)
+                {
+                        position += tics << 9;
+                        if (position >= 0x1000L)
+                                actorat[dtx][dty] = 0;
+                        if (position >= 0x4000L)
+                        {
+                                doorobjlist[door].ticcount = 0;
+                                doorobjlist[door].action = dr_open;
+                                actorat[dtx][dty] = 0;
+                        }
+                        doorposition[door] = (word)position;
+                        return;
+                }
+                position += tics << 10;
                 if ((dsp == CELL_DOOR_TOP && position >= 0xa000L) ||
-                    (dsp == CELL_DOOR_SWING && position >= 0xc000L))
+                    ((dsp == CELL_DOOR_SWING || dsp == CELL_DOOR_PIVOT) && position >= 0xc000L))
                         actorat[dtx][dty] = 0;
         }
         if (position >= 0xffff)
@@ -672,7 +755,19 @@ void DoorClosing (int door)
 //
 // slide the door by an adaptive amount
 //
-        position -= tics<<10;
+        if (tileheight[tilex][tiley].special == CELL_DOOR_REVOLVE)
+        {
+                word quad = (word)(position & 0x3fffL);
+                long step = (long)tics << 9;
+                if ((long)quad + step < 0x4000L)
+                {
+                        doorposition[door] = (word)(position + step);
+                        return;
+                }
+                position = 0;
+        }
+        else
+                position -= tics<<10;
         if (position <= 0)
         {
         //
@@ -731,6 +826,139 @@ void DoorClosing (int door)
 =====================
 */
 
+static int TrapdoorStepAmount (const trapdoorobj_t *td)
+{
+        int span = (td->is_split || td->dir == 0 || td->dir == 2)
+                   ? (int)(td->y1 - td->y0 + 1)
+                   : (int)(td->x1 - td->x0 + 1);
+        long step;
+        if (td->is_split) span = 1;
+        if (span < 1) span = 1;
+        step = ((long)tics * 1100L) / (long)span;
+        if (step < (long)tics * 250L) step = (long)tics * 250L;
+        if (step > 65535L) step = 65535L;
+        return (int)step;
+}
+
+static void PlayTrapdoorSound (const trapdoorobj_t *td, soundnames snd)
+{
+        int mx = ((int)td->x0 + (int)td->x1) >> 1;
+        int my = ((int)td->y0 + (int)td->y1) >> 1;
+        word spot = *(mapsegs[0] + (my << mapshift) + mx);
+        if (spot >= AREATILE && spot < AREATILE + NUMAREAS)
+        {
+                if (areabyplayer[spot - AREATILE])
+                        PlaySoundLocTile(snd, mx, my);
+        }
+        else
+                PlaySoundLocTile(snd, mx, my);
+}
+
+void TriggerTrapdoor (int idx, boolean immediate)
+{
+        trapdoorobj_t *td;
+        if (idx < 0 || idx >= trapdoornum)
+                return;
+        td = &trapdoorlist[idx];
+        if (immediate)
+        {
+                td->trigcount = 0;
+                if (td->action == td_closed || td->action == td_closing)
+                {
+                        td->action = td_opening;
+                        PlayTrapdoorSound(td, OPENDOORSND);
+                }
+                else
+                {
+                        td->action = td_closing;
+                        PlayTrapdoorSound(td, CLOSEDOORSND);
+                }
+        }
+        else if (td->action == td_closed && td->trigcount == 0)
+        {
+                td->trigcount = 16;
+        }
+}
+
+void CheckPlayerTrapdoor (void)
+{
+        byte tm;
+        trapdoorobj_t *td;
+        if (!player || player->tilex >= mapwidth || player->tiley >= mapheight)
+                return;
+        tm = trapdoor_map[player->tilex][player->tiley];
+        if (tm > 0)
+        {
+                td = &trapdoorlist[tm - 1];
+                if (td->action == td_closed && td->trigcount == 0 && player->z >= td->topz - MAX_STEP_UP)
+                        TriggerTrapdoor(tm - 1, false);
+        }
+}
+
+void MoveTrapdoors (void)
+{
+        int i;
+        for (i = 0; i < trapdoornum; i++)
+        {
+                trapdoorobj_t *td = &trapdoorlist[i];
+                if (td->trigcount > 0)
+                {
+                        td->trigcount -= (short)tics;
+                        if (td->trigcount <= 0)
+                        {
+                                td->trigcount = 0;
+                                td->action = td_opening;
+                                PlayTrapdoorSound(td, OPENDOORSND);
+                        }
+                }
+                switch (td->action)
+                {
+                case td_opening:
+                {
+                        long f = (long)td->frac + TrapdoorStepAmount(td);
+                        if (f >= 65535L)
+                        {
+                                td->frac = 65535;
+                                td->action = td_open;
+                                td->ticcount = 0;
+                        }
+                        else
+                                td->frac = (word)f;
+                        break;
+                }
+                case td_open:
+                        td->ticcount += (short)tics;
+                        if (td->ticcount >= OPENTICS)
+                        {
+                                td->action = td_closing;
+                                PlayTrapdoorSound(td, CLOSEDOORSND);
+                        }
+                        break;
+                case td_closing:
+                        if (player &&
+                            player->tilex >= td->x0 && player->tilex <= td->x1 &&
+                            player->tiley >= td->y0 && player->tiley <= td->y1 &&
+                            player->z < td->topz - MAX_STEP_UP &&
+                            player->z + MIN_HEADROOM > td->topz - 8)
+                        {
+                                td->action = td_opening;
+                                break;
+                        }
+                        {
+                                long f = (long)td->frac - TrapdoorStepAmount(td);
+                                if (f <= 0L)
+                                {
+                                        td->frac = 0;
+                                        td->action = td_closed;
+                                }
+                                else
+                                        td->frac = (word)f;
+                        }
+                        break;
+                }
+        }
+}
+
 void MoveDoors (void)
 {
         int             door;
@@ -753,6 +981,9 @@ void MoveDoors (void)
                         DoorClosing(door);
                         break;
                 }
+
+        CheckPlayerTrapdoor();
+        MoveTrapdoors();
 }
 
 

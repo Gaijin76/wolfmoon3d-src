@@ -201,7 +201,7 @@ typedef struct
 #define VANG270         (VANG90*3)
 #define VANG360         (VANG90*4)
 
-#define MINDIST         (0x5800l)
+#define MINDIST         (0x3400l)
 #define mindist MINDIST
 
 #define MAXSCALEHEIGHT  256                             // largest scale on largest view
@@ -211,8 +211,8 @@ typedef struct
 #define MAPSIZE         64              // maps are 64*64
 #define mapshift        6               // 2^mapshift = MAPSIZE
 #define maparea         4096            // MAPSIZE<<mapshift or MAPSIZE*MAPSIZE
-#define mapspotend      8191            // 64<<mapshift-1 or 64*MAPSIZE-1
-#define MAPPLANES       2
+#define mapspotend      4095            // 64<<mapshift-1 or 64*MAPSIZE-1
+#define MAPPLANES       3
 
 #define mapheight MAPSIZE
 #define mapwidth MAPSIZE
@@ -718,6 +718,11 @@ typedef struct statstruct
         short           shapenum;                       // if shapenum == -1 the obj has been removed
         byte    flags;
         byte    itemnumber;
+        fixed   wx, wy;
+        short   wz;
+        byte    rot_lock;
+        byte    custom_pos;
+        byte    z_mode;
 } statobj_t;
 
 
@@ -1002,6 +1007,29 @@ extern  objtype         *actorat[MAPSIZE][MAPSIZE];
 #define TH_SLOPE_UPPER   0x10   // upper half (+32..+64) of a 2-tile CELL_SLOPE ramp
 #define TH_SLOPE_CEIL    0x20   // ceiling follows inclined CELL_SLOPE floor (+64 headroom)
 #define TH_SLOPE_FULL    0x40   // full 1-level (+0..+64) steep CELL_SLOPE ramp
+#define TH_NO_VAULT      0x80   // force disable room ceiling vault/slant on this cell
+#define TH2_HANGING      0x01   // special shape hangs down from ceilz (sp_topz = bottom Z)
+#define TH2_OFFSET32     0x02   // special shape starts at floorz + 32 (sp_topz = top Z)
+#define TH2_OFFSET64     0x08   // with TH2_OFFSET32 on non-bridge (CELL_PANEL): starts at floorz + 64
+#define TH2_CURVE_WALLFILLET 0x04 // curved stair outer 90-degree corner surrounded by walls -> R=64 fillet
+#define TH2_BRIDGE_COL32 0x08   // CELL_BRIDGE has a centered 32x32 cylinder support below [floorz..sp_topz-8]
+#define TH2_BRIDGE_COL16 0x10   // CELL_BRIDGE has a centered 16x16 cylinder support below [floorz..sp_topz-8]
+#define TH2_BRIDGE_SQ16  0x20   // CELL_BRIDGE has a centered 16x16 square post below [floorz..sp_topz-8]
+#define TH2_BRIDGE_SQ32  0x40   // CELL_BRIDGE has a centered 32x32 square pillar below [floorz..sp_topz-8]
+#define TH2_PANEL_PASS   0x80   // CELL_PANEL is non-blocking (pass-through illusion/smoke barrier)
+#define TH2_FSPR_THICK   0x80   // CELL_FLOOR_SPRITE has 3D 4-unit extrusion thickness (reuses bit 7)
+
+#define BPOST_NW         0x001
+#define BPOST_N          0x002
+#define BPOST_NE         0x004
+#define BPOST_W          0x008
+#define BPOST_E          0x010
+#define BPOST_SW         0x020
+#define BPOST_S          0x040
+#define BPOST_SE         0x080
+#define BPOST_C          0x100
+extern word bridge_posts[MAPSIZE][MAPSIZE];
+extern byte walltex_map[MAPSIZE][MAPSIZE];
 
 // Concave 90-degree corner fillet bitmask (per open room tile)
 #define FILLET_NW        0x01
@@ -1017,25 +1045,114 @@ typedef enum
         CELL_FULL90,            // room corner with 90-degree quarter-circle fillet (R=1.0)
         CELL_BEVEL90,           // convex staircase wall corner with 45-degree bevel (0.25 chord)
         CELL_QUARTERCOL,        // concave staircase corner with inward quarter-column (R=0.5)
+        CELL_QUARTERBOX,        // 32x32 square quarter-cell block(s) via corner bitmask
+        CELL_BEVEL50,           // convex wall corner with 45-degree bevel (0.50 chord = 32 units)
         CELL_FILL180,           // dead-end corridor/niche with 180-degree rounded apse
         CELL_NICCHIA,           // dead-end niche with inverse semicircular arch back wall
         CELL_ARCHWAY,           // 1-tile passage with semicircular arch cutout
         CELL_STAIRS,            // reserved: stepped floor elevation
         CELL_STAIR1_4,          // 4-step flight: 1/8 to 4/8 (1/2) cell height
-        CELL_STAIR5_8,          // 4-step flight: 5/8 to 8/8 (1) cell height
+        CELL_STAIR_STEEP32,     // 4-step steep flight (+16 each = +64), 32x64 base (u=32..64)
+        CELL_STAIR_8,           // 8-step full flight (+8 each = +64), 64x64x64
+        CELL_STAIR_CURVE,       // quarter-circle R=64 4-step flight (+8 each = +32) CW/CCW
+        CELL_STAIR_SQ_CURVE,    // square-base 64x64 4-step spiral flight (+8 each = +32) CW/CCW
         CELL_SLOPE,             // reserved: inclined floor/ceiling plane
         CELL_PILLAR,            // central column / obstacle
         CELL_DOOR_TOP,          // Doom-style door sliding upward
         CELL_DOOR_SPLIT,        // bi-parting door sliding left & right
-        CELL_DOOR_SWING         // hinged wooden door swinging outward in 1x1
+        CELL_DOOR_SWING,        // hinged wooden door swinging outward in 1x1
+        CELL_DOOR_REVOLVE,      // 4-wing central-axis revolving door (hotel style)
+        CELL_DOOR_PIVOT,        // flat single-blade door rotating on central axis (secret wall)
+        CELL_DIAG45,            // full 45-degree diagonal cut solid wall tile
+        CELL_WALL_NICHE,        // half-depth solid-backed recessed niche (flat or arched)
+        CELL_OPEN_PILLAR,       // free-standing cylindrical column on open cells/platforms
+        CELL_SMALLBOX,          // 16x16 square quarter-quarter block(s) via corner/center mask
+        CELL_PANEL,             // thin fixed non-rotating wall panel (N/E/S/W/Center)
+        CELL_BRIDGE,            // horizontal 8-unit thick walkable & under-passable bridge/catwalk
+        CELL_TRAPDOOR,          // animated sliding / 64x64 split trapdoor slab over pit
+        CELL_TELEPORT,          // unidirectional or bidirectional teleport pad (instant or purple fizzle)
+        CELL_FLOOR_SPRITE,      // decoration sprite lying flat on the floor (rotated N/E/S/W)
+        CELL_LIGHT,             // 3D spherical point light (center / ceiling / wall with 3 progressive tiers)
+        CELL_BEVEL_CURVE,       // convex rounded wall corner(s) (R=32 around cell center)
+        CELL_CONCAVE32          // concave corner carve-out(s) on open cell (R=32 centered on corner vertex)
 } specialcell_t;
+
+extern  byte            panel_sprite_map[MAPSIZE][MAPSIZE];
+extern  byte            any_floor_sprites;
+short   GetStaticSpritePic (int stat_idx);
+
+#define MAX_POINT_LIGHTS 128
+typedef struct
+{
+        long    wx, wy;         // world XY in 16.16 fixed point
+        long    x64, y64;       // world XY in 64-unit cell coords (wx >> 10)
+        short   wz;             // world Z in 64-unit cell coords
+        byte    tx, ty;         // tile cell coordinates
+        byte    anchor;         // 0=Auto(Center/NicheBack), 1=N, 2=E, 3=S, 4=W, 5=CorrL, 6=CorrR
+        byte    is_enclosed;    // 1 if light is in a corridor or small <=3x3 room
+        byte    reach[5][5];    // 1 if tile (tx+dx, ty+dy) for dx,dy in [-2..2] is visible from light
+} pointlight_t;
+extern  pointlight_t    point_lights[MAX_POINT_LIGHTS];
+extern  int             point_light_cnt;
+extern  byte            light_tile_mask[MAPSIZE][MAPSIZE];
+
+typedef struct
+{
+        byte    active;
+        byte    anchor;
+        byte    hcode;
+} cell_light_t;
+extern  cell_light_t    cell_light_map[MAPSIZE][MAPSIZE];
+
+typedef struct
+{
+        byte    tx, ty;
+        byte    subx, suby;
+        byte    anchor;
+        byte    hcode;
+} ext_light_t;
+extern  ext_light_t     ext_lights[MAX_POINT_LIGHTS];
+extern  int             ext_light_cnt;
+
+#define MAX_EXT_SPRITES 256
+typedef struct
+{
+        byte    tx, ty;
+        byte    subx, suby;
+        word    oid;
+        byte    z_mode;
+        byte    rot_lock;
+} ext_sprite_t;
+extern  ext_sprite_t    ext_sprites[MAX_EXT_SPRITES];
+extern  int             ext_sprite_cnt;
+
+void    SpawnStaticAt (fixed wx, fixed wy, int type, byte z_mode, byte rot_lock, boolean is_custom);
+void    SpawnExtSprites (void);
+short   GetSpriteSupportZ (fixed wx, fixed wy, byte z_mode, boolean is_ceil_lamp);
+boolean IsPointLightVisible2D (int ltx, int lty, long lx64, long ly64, long px64, long py64);
+
+typedef struct
+{
+        byte    active;
+        byte    bidir;
+        byte    fizzle;
+        byte    dest_x;
+        byte    dest_y;
+} teleport_t;
+extern  teleport_t      teleport_map[MAPSIZE][MAPSIZE];
+extern  int             teleport_lock_tx;
+extern  int             teleport_lock_ty;
+void    ResetTeleporterState (void);
+void    CheckPlayerTeleport (void);
 
 typedef struct
 {
         short   floorz;         // floor elevation (0 = base; >0 for stairs/slopes)
         short   ceilz;          // ceiling elevation (64 = 1 tile, 128 = 2 tiles, etc.)
+        short   sp_topz;        // special cell stop Z (ceilz by default, or hanging bot Z if TH2_HANGING)
         byte    flags;          // reserved for slopes, stair direction, etc.
-        byte    archtex;        // optional wall pic override for architraves/steps
+        byte    flags2;         // secondary flags (TH2_HANGING)
+        byte    archtex;        // optional wall pic override for architraves/steps/panels
         byte    special;        // specialcell_t type
 } tileheight_t;
 
@@ -1046,6 +1163,8 @@ extern  byte            plat_bevel[MAPSIZE][MAPSIZE];
 extern  boolean         area_has_lamp[NUMAREAS];
 extern  int             area_floor_tex[NUMAREAS];
 extern  int             area_dom_wall[NUMAREAS];
+extern  word            tile_floor_pic[maparea];
+extern  word            tile_ceil_pic[maparea];
 extern  boolean         opt_edge_control;
 extern  boolean         opt_arc;
 extern  boolean         opt_planes;
@@ -1053,6 +1172,8 @@ extern  boolean         opt_room_light;
 extern  boolean         opt_floors;
 extern  boolean         opt_high_ceil;
 extern  boolean         opt_subfloors;
+extern  boolean         opt_shadows;
+extern  boolean         opt_lights;
 extern  int             opt_notex;
 extern  boolean         opt_mouselook;
 extern  boolean         opt_thirdperson;
@@ -1066,6 +1187,7 @@ extern  short           cam_auto_pitch;
 #define MAX_STEP_UP     16
 #define MIN_HEADROOM    48
 void    InitTileHeights (void);
+int     GetCurveStairStep (byte fillet, long rx, long ry, boolean is_square);
 short   GetPointTileFloorZ (int tx, int ty, fixed wx, fixed wy);
 short   GetPointTileCeilZ (int tx, int ty, fixed wx, fixed wy);
 byte    PlainWallTile (byte wt);
@@ -1094,6 +1216,29 @@ extern  doorobj_t *lastdoorobj;
 extern  signed char     doorswingdir[MAXDOORS];
 extern  byte            dooredge[MAXDOORS];
 extern  byte            swing_adj[MAPSIZE][MAPSIZE];
+#define MAXTRAPDOORS    64
+typedef enum { td_closed = 0, td_opening, td_open, td_closing } tdaction_t;
+typedef struct
+{
+        byte    x0, y0, x1, y1;
+        byte    dir;
+        byte    is_split;
+        byte    split_ns;
+        byte    action;
+        short   topz;
+        word    frac;
+        short   ticcount;
+        short   trigcount;
+} trapdoorobj_t;
+extern  trapdoorobj_t   trapdoorlist[MAXTRAPDOORS];
+extern  short           trapdoornum;
+extern  byte            trapdoor_map[MAPSIZE][MAPSIZE];
+void    InitTrapdoors (void);
+void    TriggerTrapdoor (int idx, boolean immediate);
+void    MoveTrapdoors (void);
+void    CheckPlayerTrapdoor (void);
+int     GetTrapdoorTileBoxes (int tx, int ty, long *bx0, long *bx1, long *by0, long *by1);
+void    GetTrapdoorTileUVOffset (int tx, int ty, long wx, long wy, long *out_dx, long *out_dy);
 extern  int godmode;
 
 extern  boolean         demorecord,demoplayback;
