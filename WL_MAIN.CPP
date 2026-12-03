@@ -776,10 +776,54 @@ void SetupWalls (void)
 ==========================
 */
 
+void LoadCustomPalette (void)
+{
+        FILE *pf = fopen ("WMPAL.WL6", "rb");
+        if (pf)
+        {
+                byte tmp[768];
+                if (fread (tmp, 1, 768, pf) == 768)
+                        memcpy (gamepal, tmp, 768);
+                fclose (pf);
+        }
+}
+
+void LoadWallMeta (void)
+{
+        FILE *uf;
+        memset (upper_wall_tex, 0, sizeof(upper_wall_tex));
+        memset (wall_tex_cat, 0, sizeof(wall_tex_cat));
+        uf = fopen ("WMUPTEX.WL6", "rb");
+        if (uf)
+        {
+                char hdr[4];
+                word ver = 0, cnt = 0, i;
+                if (fread (hdr, 1, 4, uf) == 4 &&
+                    hdr[0] == 'W' && hdr[1] == 'M' && hdr[2] == 'U' && hdr[3] == 'P' &&
+                    fread (&ver, 2, 1, uf) == 1 && ver == 1 &&
+                    fread (&cnt, 2, 1, uf) == 1)
+                {
+                        if (cnt > MAXWALLTILES) cnt = MAXWALLTILES;
+                        for (i = 0; i < cnt; i++)
+                        {
+                                word up = 0;
+                                byte cat = 0, flg = 0;
+                                if (fread (&up, 2, 1, uf) != 1) break;
+                                if (fread (&cat, 1, 1, uf) != 1) break;
+                                if (fread (&flg, 1, 1, uf) != 1) break;
+                                upper_wall_tex[i] = (up < MAXWALLTILES) ? up : 0;
+                                wall_tex_cat[i] = cat;
+                        }
+                }
+                fclose (uf);
+        }
+}
+
 void SignonScreen (void)                        // VGA version
 {
 //      unsigned        segstart,seglength;
 
+        LoadCustomPalette ();
         VL_SetVGAPlaneMode ();
         VL_SetPalette (gamepal);
 
@@ -1200,6 +1244,7 @@ void InitGame (void)
 #endif
         SignonScreen ();
 
+        LoadWallMeta ();
         IN_Startup ();
         PM_Startup ();
         SD_Startup ();

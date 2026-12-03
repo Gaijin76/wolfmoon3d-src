@@ -49,13 +49,21 @@ void LoadLatchMem (void);
 void GameLoop (void);
 
 tileheight_t tileheight[MAPSIZE][MAPSIZE];
+byte vault_slate_map[MAPSIZE][MAPSIZE];
 word bridge_posts[MAPSIZE][MAPSIZE];
-byte walltex_map[MAPSIZE][MAPSIZE];
+word walltex_map[MAPSIZE][MAPSIZE];
+word floor_tex_map[MAPSIZE][MAPSIZE];
+word ceil_tex_map[MAPSIZE][MAPSIZE];
+word upper_wall_tex[MAXWALLTILES];
+byte wall_tex_cat[MAXWALLTILES];
 byte panel_sprite_map[MAPSIZE][MAPSIZE];
 byte any_floor_sprites = 0;
 pointlight_t point_lights[MAX_POINT_LIGHTS];
 int point_light_cnt = 0;
 byte light_tile_mask[MAPSIZE][MAPSIZE];
+byte tile_light_cnt[MAPSIZE][MAPSIZE];
+byte tile_light_ids[MAPSIZE][MAPSIZE][MAX_TILE_LIGHTS];
+byte tile_light_rval2[MAPSIZE][MAPSIZE];
 cell_light_t cell_light_map[MAPSIZE][MAPSIZE];
 ext_light_t ext_lights[MAX_POINT_LIGHTS];
 int ext_light_cnt = 0;
@@ -64,6 +72,10 @@ int ext_sprite_cnt = 0;
 teleport_t teleport_map[MAPSIZE][MAPSIZE];
 int teleport_lock_tx = -1;
 int teleport_lock_ty = -1;
+static struct {
+        byte tx, ty, dest_x, dest_y, fizzle;
+} ext_door_teles[MAXDOORS];
+static int ext_door_tele_cnt = 0;
 trapdoorobj_t trapdoorlist[MAXTRAPDOORS];
 short trapdoornum = 0;
 byte trapdoor_map[MAPSIZE][MAPSIZE];
@@ -562,8 +574,12 @@ static void UnifyWallLineDoors (boolean vertical)
         }
 }
 
-byte PlainWallTile (byte wt)
+word PlainWallTile (word wt)
 {
+        if (wt >= MAXWALLTILES)
+                return 1;
+        if (wt >= 64)
+                return wt;
         switch (wt & 63)
         {
         case 3:  case 6:           return 1;
@@ -664,6 +680,685 @@ static void InitPlatformEdges (void)
         }
 }
 
+static byte base_tilemap[MAPSIZE][MAPSIZE];
+static word base_bridge_posts[MAPSIZE][MAPSIZE];
+static word base_walltex_map[MAPSIZE][MAPSIZE];
+static word base_floor_tex_map[MAPSIZE][MAPSIZE];
+static word base_ceil_tex_map[MAPSIZE][MAPSIZE];
+static byte strip_plat_ceil[MAPSIZE][MAPSIZE];
+static boolean base_has_snapshot = false;
+
+static void SnapshotLevelForFloorMode (void)
+{
+        memcpy (base_tilemap, tilemap, sizeof(base_tilemap));
+        memcpy (base_bridge_posts, bridge_posts, sizeof(base_bridge_posts));
+        memcpy (base_walltex_map, walltex_map, sizeof(base_walltex_map));
+        memcpy (base_floor_tex_map, floor_tex_map, sizeof(base_floor_tex_map));
+        memcpy (base_ceil_tex_map, ceil_tex_map, sizeof(base_ceil_tex_map));
+        base_has_snapshot = true;
+}
+
+static boolean IsStairOrSlopeSpecial (byte sp)
+{
+        return (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
+                sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
+                sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE);
+}
+
+static void GetStairSlopeZRange (int x, int y, short *out_minz, short *out_maxz)
+{
+        byte sp = tileheight[x][y].special;
+        short fz = tileheight[x][y].floorz;
+        short mn = fz, mx = fz;
+        if (sp == CELL_STAIR1_4 || sp == CELL_STAIR_CURVE || sp == CELL_STAIR_SQ_CURVE)
+                mx = (short)(fz + (TILE_UNIT_HEIGHT / 2));
+        else if (sp == CELL_STAIR_STEEP32 || sp == CELL_STAIR_8)
+                mx = (short)(fz + TILE_UNIT_HEIGHT);
+        else if (sp == CELL_SLOPE)
+        {
+                if (tileheight[x][y].flags & TH_SLOPE_UPPER)
+                {
+                        mn = (short)(fz + (TILE_UNIT_HEIGHT / 2));
+                        mx = (short)(fz + TILE_UNIT_HEIGHT);
+                }
+                else if (tileheight[x][y].flags & TH_SLOPE_FULL)
+                        mx = (short)(fz + TILE_UNIT_HEIGHT);
+                else
+                        mx = (short)(fz + (TILE_UNIT_HEIGHT / 2));
+        }
+        *out_minz = mn;
+        *out_maxz = mx;
+}
+
+static void ApplyFlatFloorModePass (void)
+{
+        static byte reach_elev[MAPSIZE][MAPSIZE];
+        static byte vis_bfs[MAPSIZE][MAPSIZE];
+        static byte sealed_mask[MAPSIZE][MAPSIZE];
+        static byte orig_sp[MAPSIZE][MAPSIZE];
+        static byte orig_f2[MAPSIZE][MAPSIZE];
+        static byte orig_fillet[MAPSIZE][MAPSIZE];
+        static short orig_fz[MAPSIZE][MAPSIZE];
+        static short orig_cz[MAPSIZE][MAPSIZE];
+        static short orig_topz[MAPSIZE][MAPSIZE];
+        static short qx[MAPSIZE * MAPSIZE];
+        static short qy[MAPSIZE * MAPSIZE];
+        static short qmin[MAPSIZE * MAPSIZE];
+        static short qmax[MAPSIZE * MAPSIZE];
+        static const int cdx[4] = {-1, 1, 0, 0};
+        static const int cdy[4] = {0, 0, -1, 1};
+        int x, y, d;
+        int qhead = 0, qtail = 0;
+        int ptx = (player != NULL) ? (int)(player->x >> TILESHIFT) : -1;
+        int pty = (player != NULL) ? (int)(player->y >> TILESHIFT) : -1;
+
+        memset (reach_elev, 0, sizeof(reach_elev));
+        memset (vis_bfs, 0, sizeof(vis_bfs));
+        memset (sealed_mask, 0, sizeof(sealed_mask));
+        memset (strip_plat_ceil, 0, sizeof(strip_plat_ceil));
+
+        for (y = 0; y < mapheight; y++)
+        {
+                for (x = 0; x < mapwidth; x++)
+                {
+                        orig_sp[x][y] = tileheight[x][y].special;
+                        orig_f2[x][y] = tileheight[x][y].flags2;
+                        orig_fillet[x][y] = tilefillet[x][y];
+                        orig_fz[x][y] = tileheight[x][y].floorz;
+                        orig_cz[x][y] = tileheight[x][y].ceilz;
+                        orig_topz[x][y] = tileheight[x][y].sp_topz;
+                }
+        }
+
+        // 1. Seed BFS from all stairs and slopes to find attached elevated tunnels/paths
+        for (y = 0; y < mapheight; y++)
+        {
+                for (x = 0; x < mapwidth; x++)
+                {
+                        byte sp = tileheight[x][y].special;
+                        if (tilemap[x][y] == 0 && IsStairOrSlopeSpecial (sp))
+                        {
+                                short mn, mx;
+                                GetStairSlopeZRange (x, y, &mn, &mx);
+                                reach_elev[x][y] = 1;
+                                vis_bfs[x][y] = 1;
+                                if (qtail < MAPSIZE * MAPSIZE)
+                                {
+                                        qx[qtail] = (short)x;
+                                        qy[qtail] = (short)y;
+                                        qmin[qtail] = mn;
+                                        qmax[qtail] = mx;
+                                        qtail++;
+                                }
+                        }
+                }
+        }
+
+        while (qhead < qtail)
+        {
+                int cx = qx[qhead];
+                int cy = qy[qhead];
+                short cmin = qmin[qhead];
+                short cmax = qmax[qhead];
+                qhead++;
+
+                for (d = 0; d < 4; d++)
+                {
+                        int nx = cx + cdx[d];
+                        int ny = cy + cdy[d];
+                        byte nsp;
+                        if (nx < 0 || nx >= mapwidth || ny < 0 || ny >= mapheight)
+                                continue;
+                        if (vis_bfs[nx][ny])
+                                continue;
+                        if (tilemap[nx][ny] != 0 && !(tilemap[nx][ny] & 0x80))
+                                continue;
+
+                        nsp = tileheight[nx][ny].special;
+                        if (tilemap[nx][ny] == 0 && IsStairOrSlopeSpecial (nsp))
+                        {
+                                short nmn, nmx;
+                                GetStairSlopeZRange (nx, ny, &nmn, &nmx);
+                                if (nmx >= cmin - MAX_STEP_UP && nmn <= cmax + MAX_STEP_UP)
+                                {
+                                        vis_bfs[nx][ny] = 1;
+                                        reach_elev[nx][ny] = 1;
+                                        if (qtail < MAPSIZE * MAPSIZE)
+                                        {
+                                                qx[qtail] = (short)nx;
+                                                qy[qtail] = (short)ny;
+                                                qmin[qtail] = nmn;
+                                                qmax[qtail] = nmx;
+                                                qtail++;
+                                        }
+                                }
+                        }
+                        else if (tilemap[nx][ny] == 0 && (nsp == CELL_BRIDGE || nsp == CELL_TRAPDOOR))
+                        {
+                                short btz = tileheight[nx][ny].sp_topz;
+                                if (btz > 0 && btz >= cmin - MAX_STEP_UP && btz <= cmax + MAX_STEP_UP)
+                                {
+                                        vis_bfs[nx][ny] = 1;
+                                        reach_elev[nx][ny] = 1;
+                                        if (qtail < MAPSIZE * MAPSIZE)
+                                        {
+                                                qx[qtail] = (short)nx;
+                                                qy[qtail] = (short)ny;
+                                                qmin[qtail] = btz;
+                                                qmax[qtail] = btz;
+                                                qtail++;
+                                        }
+                                }
+                        }
+                        else
+                        {
+                                short nfz = tileheight[nx][ny].floorz;
+                                if (nfz > 0 && nfz >= cmin - MAX_STEP_UP && nfz <= cmax + MAX_STEP_UP)
+                                {
+                                        vis_bfs[nx][ny] = 1;
+                                        reach_elev[nx][ny] = 1;
+                                        if (qtail < MAPSIZE * MAPSIZE)
+                                        {
+                                                qx[qtail] = (short)nx;
+                                                qy[qtail] = (short)ny;
+                                                qmin[qtail] = nfz;
+                                                qmax[qtail] = nfz;
+                                                qtail++;
+                                        }
+                                }
+                        }
+                }
+        }
+
+        // 2. Identify isolated upper windows/openings (+1/+2/+0.5 without stairs attached) and seal them
+        memset (vis_bfs, 0, sizeof(vis_bfs));
+        for (y = 0; y < mapheight; y++)
+        {
+                for (x = 0; x < mapwidth; x++)
+                {
+                        int comp_cnt = 0, ch = 0;
+                        boolean touch_w = false, touch_e = false, touch_n = false, touch_s = false;
+                        boolean has_player = false, has_door = false;
+                        boolean wall_has_special = false, open_has_door_or_niche = false;
+                        int open_side_mask = 0;
+                        int wall_adj_total = 0;
+                        if (vis_bfs[x][y] || reach_elev[x][y])
+                                continue;
+                        if (tilemap[x][y] != 0 && !(tilemap[x][y] & 0x80))
+                                continue;
+                        if (tileheight[x][y].floorz <= 0)
+                                continue;
+
+                        vis_bfs[x][y] = 1;
+                        qx[comp_cnt] = (short)x;
+                        qy[comp_cnt] = (short)y;
+                        comp_cnt++;
+
+                        while (ch < comp_cnt)
+                        {
+                                int cx = qx[ch], cy = qy[ch];
+                                ch++;
+                                if (cx == ptx && cy == pty)
+                                        has_player = true;
+                                if (tilemap[cx][cy] & 0x80)
+                                        has_door = true;
+                                for (d = 0; d < 4; d++)
+                                {
+                                        int nx = cx + cdx[d], ny = cy + cdy[d];
+                                        boolean is_sol;
+                                        if (nx < 0 || nx >= mapwidth || ny < 0 || ny >= mapheight)
+                                        {
+                                                is_sol = true;
+                                        }
+                                        else
+                                        {
+                                                is_sol = (tilemap[nx][ny] != 0 && !(tilemap[nx][ny] & 0x80));
+                                        }
+                                        if (is_sol)
+                                        {
+                                                wall_adj_total++;
+                                                if (d == 0) touch_w = true;
+                                                else if (d == 1) touch_e = true;
+                                                else if (d == 2) touch_n = true;
+                                                else touch_s = true;
+                                                if (nx >= 0 && nx < mapwidth && ny >= 0 && ny < mapheight &&
+                                                    tileheight[nx][ny].special == CELL_WALL_NICHE)
+                                                        wall_has_special = true;
+                                        }
+                                        else if (!vis_bfs[nx][ny] && !reach_elev[nx][ny] &&
+                                                 tileheight[nx][ny].floorz > 0)
+                                        {
+                                                vis_bfs[nx][ny] = 1;
+                                                if (comp_cnt < MAPSIZE * MAPSIZE)
+                                                {
+                                                        qx[comp_cnt] = (short)nx;
+                                                        qy[comp_cnt] = (short)ny;
+                                                        comp_cnt++;
+                                                }
+                                        }
+                                        else if (nx >= 0 && nx < mapwidth && ny >= 0 && ny < mapheight)
+                                        {
+                                                open_side_mask |= (1 << d);
+                                                if ((tilemap[nx][ny] & 0x80) || tileheight[nx][ny].floorz > 0)
+                                                        open_has_door_or_niche = true;
+                                        }
+                                }
+                        }
+
+                        {
+                                boolean is_one_side_niche =
+                                        (!has_door && !wall_has_special && !open_has_door_or_niche &&
+                                         (open_side_mask == 1 || open_side_mask == 2 ||
+                                          open_side_mask == 4 || open_side_mask == 8));
+                                if (!has_player && !is_one_side_niche &&
+                                    ((touch_w && touch_e) || (touch_n && touch_s) ||
+                                     has_door || (comp_cnt == 1 && wall_adj_total >= 2)))
+                                {
+                                        int k;
+                                        for (k = 0; k < comp_cnt; k++)
+                                                sealed_mask[qx[k]][qy[k]] = 1;
+                                }
+                        }
+                }
+        }
+
+        // Propagate neighboring wall texture into sealed upper windows
+        {
+                int pass;
+                for (pass = 0; pass < 4; pass++)
+                {
+                        boolean any_left = false;
+                        for (y = 0; y < mapheight; y++)
+                        {
+                                for (x = 0; x < mapwidth; x++)
+                                {
+                                        byte w_tile = 0;
+                                        word w_tex = 0;
+                                        if (!sealed_mask[x][y] || (tilemap[x][y] != 0 && !(tilemap[x][y] & 0x80)))
+                                                continue;
+                                        for (d = 0; d < 4; d++)
+                                        {
+                                                int nx = x + cdx[d], ny = y + cdy[d];
+                                                if (nx >= 0 && nx < mapwidth && ny >= 0 && ny < mapheight &&
+                                                    tilemap[nx][ny] != 0 && !(tilemap[nx][ny] & 0x80) && tilemap[nx][ny] != 64)
+                                                {
+                                                        w_tile = tilemap[nx][ny];
+                                                        w_tex = walltex_map[nx][ny];
+                                                        break;
+                                                }
+                                        }
+                                        if (w_tile == 0 && pass == 3)
+                                        {
+                                                word atile = MAPSPOT(x, y, 0);
+                                                int dw = (atile >= AREATILE && atile < AREATILE + NUMAREAS)
+                                                         ? area_dom_wall[atile - AREATILE] : 1;
+                                                w_tile = (byte)(dw > 0 ? dw : 1);
+                                        }
+                                        if (w_tile != 0)
+                                        {
+                                                tilemap[x][y] = w_tile;
+                                                walltex_map[x][y] = w_tex;
+                                                actorat[x][y] = (objtype *)(unsigned long)w_tile;
+                                                tileheight[x][y].special = CELL_NORMAL;
+                                                tileheight[x][y].flags = 0;
+                                                tileheight[x][y].flags2 = 0;
+                                                tileheight[x][y].floorz = 0;
+                                                tileheight[x][y].sp_topz = TILE_UNIT_HEIGHT * 4;
+                                                tilefillet[x][y] = 0;
+                                                plat_fillet[x][y] = 0;
+                                                plat_bevel[x][y] = 0;
+                                        }
+                                        else
+                                                any_left = true;
+                                }
+                        }
+                        if (!any_left)
+                                break;
+                }
+        }
+
+        // 3. Remove stairs, slopes, bridges, trapdoors, and flatten all remaining floor heights to level 0
+        for (y = 0; y < mapheight; y++)
+        {
+                for (x = 0; x < mapwidth; x++)
+                {
+                        byte sp = tileheight[x][y].special;
+                        if (sp == CELL_BRIDGE || sp == CELL_TRAPDOOR ||
+                            (sp == CELL_QUARTERBOX && (orig_fillet[x][y] & 0x60) && !(orig_f2[x][y] & TH2_HANGING)))
+                                strip_plat_ceil[x][y] = 1;
+                        if (IsStairOrSlopeSpecial (sp) || sp == CELL_BRIDGE || sp == CELL_TRAPDOOR)
+                        {
+                                tileheight[x][y].special = CELL_NORMAL;
+                                tileheight[x][y].flags &= ~(TH_SLOPE_UPPER | TH_SLOPE_CEIL | TH_SLOPE_FULL);
+                                tilefillet[x][y] = 0;
+                                bridge_posts[x][y] = 0;
+                                trapdoor_map[x][y] = 0;
+                                if (tilemap[x][y] == 0 && (unsigned long)actorat[x][y] < 256UL)
+                                        actorat[x][y] = NULL;
+                        }
+                        tileheight[x][y].floorz = 0;
+                        tileheight[x][y].flags &= ~TH_SLOPE_CEIL;
+                        tileheight[x][y].flags2 &= ~(TH2_HANGING | TH2_OFFSET32 | TH2_OFFSET64 |
+                                                     TH2_BRIDGE_COL32 | TH2_BRIDGE_COL16 |
+                                                     TH2_BRIDGE_SQ16 | TH2_BRIDGE_SQ32);
+                        plat_fillet[x][y] = 0;
+                        plat_bevel[x][y] = 0;
+
+                        if (tilemap[x][y] != 0 && !(tilemap[x][y] & 0x80))
+                        {
+                                if (tileheight[x][y].special == CELL_WALL_NICHE)
+                                {
+                                        static const int ndx[4] = {0, 1, 0, -1};
+                                        static const int ndy[4] = {-1, 0, 1, 0};
+                                        int ndir = (tileheight[x][y].flags & TH_DIR_MASK) >> 1;
+                                        int fx = x + ndx[ndir], fy = y + ndy[ndir];
+                                        boolean front_ok = (fx >= 0 && fx < mapwidth && fy >= 0 && fy < mapheight &&
+                                                            tilemap[fx][fy] == 0 && !sealed_mask[fx][fy]);
+                                        if (!front_ok)
+                                        {
+                                                tileheight[x][y].special = CELL_NORMAL;
+                                                tileheight[x][y].ceilz = (opt_floor_mode == 0) ? TILE_UNIT_HEIGHT : FLOORHIGH_CEILZ;
+                                                tileheight[x][y].flags &= ~(TH_ARCH_CUTOUT | TH_SKY | TH_SLOPE_CEIL);
+                                                tileheight[x][y].sp_topz = TILE_UNIT_HEIGHT * 4;
+                                        }
+                                        else
+                                        {
+                                                short rel_cz = (short)(orig_cz[x][y] - orig_fz[x][y]);
+                                                if (rel_cz <= 0 || rel_cz > TILE_UNIT_HEIGHT)
+                                                        rel_cz = TILE_UNIT_HEIGHT;
+                                                if (opt_floor_mode == 0)
+                                                {
+                                                        tileheight[x][y].ceilz = (rel_cz < TILE_UNIT_HEIGHT) ? rel_cz : TILE_UNIT_HEIGHT;
+                                                        tileheight[x][y].flags &= ~(TH_ARCH_CUTOUT | TH_SKY | TH_SLOPE_CEIL);
+                                                        tileheight[x][y].sp_topz = TILE_UNIT_HEIGHT * 4;
+                                                }
+                                                else
+                                                {
+                                                        tileheight[x][y].ceilz = rel_cz;
+                                                        if (tileheight[x][y].sp_topz > FLOORHIGH_CEILZ)
+                                                                tileheight[x][y].sp_topz = FLOORHIGH_CEILZ;
+                                                }
+                                        }
+                                }
+                                else if (opt_floor_mode == 0)
+                                {
+                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT;
+                                        tileheight[x][y].flags &= ~(TH_ARCH_CUTOUT | TH_SKY | TH_SLOPE_CEIL);
+                                        tileheight[x][y].sp_topz = TILE_UNIT_HEIGHT * 4;
+                                }
+                                else
+                                {
+                                        tileheight[x][y].ceilz = FLOORHIGH_CEILZ;
+                                        tileheight[x][y].sp_topz = TILE_UNIT_HEIGHT * 4;
+                                }
+                        }
+                        else if (opt_floor_mode == 0)
+                        {
+                                tileheight[x][y].ceilz = TILE_UNIT_HEIGHT;
+                                tileheight[x][y].flags &= ~(TH_ARCH_CUTOUT | TH_SKY | TH_SLOPE_CEIL);
+                                tileheight[x][y].sp_topz = TILE_UNIT_HEIGHT;
+                        }
+                }
+        }
+
+        // 4. In FloorHigh mode (opt_floor_mode == 1), set level-0 open rooms to 1.5x (96)
+        // and keep 1-tile corridors / archways / doors at 64 + TH_ARCH_CUTOUT so arches peak at 96.
+        if (opt_floor_mode == 1)
+        {
+                for (y = 0; y < mapheight; y++)
+                {
+                        for (x = 0; x < mapwidth; x++)
+                        {
+                                boolean w_sol, e_sol, n_sol, s_sol, is_corr;
+                                byte sp = tileheight[x][y].special;
+                                if (tilemap[x][y] != 0 && !(tilemap[x][y] & 0x80))
+                                        continue;
+                                if (tilemap[x][y] & 0x80)
+                                {
+                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT;
+                                        tileheight[x][y].flags = (byte)((tileheight[x][y].flags & ~TH_SKY) | TH_ARCH_CUTOUT | TH_NO_VAULT);
+                                        tileheight[x][y].sp_topz = TILE_UNIT_HEIGHT;
+                                        continue;
+                                }
+                                w_sol = IsWallSolidForHeight (x - 1, y);
+                                e_sol = IsWallSolidForHeight (x + 1, y);
+                                n_sol = IsWallSolidForHeight (x, y - 1);
+                                s_sol = IsWallSolidForHeight (x, y + 1);
+                                is_corr = ((w_sol && e_sol) || (n_sol && s_sol));
+                                if (!(tileheight[x][y].flags & TH_SKY) &&
+                                    (is_corr || (tileheight[x][y].flags & TH_ARCH_CUTOUT) ||
+                                     sp == CELL_ARCHWAY || sp == CELL_NICCHIA || sp == CELL_FILL180 ||
+                                     sp == CELL_GROIN_VAULT))
+                                {
+                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT;
+                                        tileheight[x][y].flags |= TH_ARCH_CUTOUT;
+                                        tileheight[x][y].sp_topz = (sp == CELL_GROIN_VAULT) ? FLOORHIGH_CEILZ : TILE_UNIT_HEIGHT;
+                                }
+                                else
+                                {
+                                        tileheight[x][y].ceilz = FLOORHIGH_CEILZ;
+                                        tileheight[x][y].flags &= ~TH_ARCH_CUTOUT;
+                                        tileheight[x][y].sp_topz = FLOORHIGH_CEILZ;
+                                }
+                        }
+                }
+
+                // Auto-detect "+" cross intersections of two 1-tile arched corridors -> CELL_GROIN_VAULT
+                for (y = 1; y < mapheight - 1; y++)
+                {
+                        for (x = 1; x < mapwidth - 1; x++)
+                        {
+                                word p1 = MAPSPOT(x, y, 1);
+                                int oid = (p1 & 0x8000) ? (p1 & 0x01FF) : 0;
+                                boolean has_ew_arch, has_ns_arch;
+                                if (tilemap[x][y] != 0 || tileheight[x][y].special != CELL_NORMAL ||
+                                    (tileheight[x][y].flags & TH_SKY) || oid == 320)
+                                        continue;
+                                if (IsWallSolidForHeight (x - 1, y) || IsWallSolidForHeight (x + 1, y) ||
+                                    IsWallSolidForHeight (x, y - 1) || IsWallSolidForHeight (x, y + 1))
+                                        continue;
+                                if (!IsWallSolidForHeight (x - 1, y - 1) || !IsWallSolidForHeight (x + 1, y - 1) ||
+                                    !IsWallSolidForHeight (x - 1, y + 1) || !IsWallSolidForHeight (x + 1, y + 1))
+                                        continue;
+                                has_ew_arch = ((tileheight[x - 1][y].flags & TH_ARCH_CUTOUT) != 0) ||
+                                              ((tileheight[x + 1][y].flags & TH_ARCH_CUTOUT) != 0);
+                                has_ns_arch = ((tileheight[x][y - 1].flags & TH_ARCH_CUTOUT) != 0) ||
+                                              ((tileheight[x][y + 1].flags & TH_ARCH_CUTOUT) != 0);
+                                if (has_ew_arch && has_ns_arch)
+                                {
+                                        tileheight[x][y].special = CELL_GROIN_VAULT;
+                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT;
+                                        tileheight[x][y].sp_topz = FLOORHIGH_CEILZ;
+                                        tileheight[x][y].flags |= TH_ARCH_CUTOUT;
+                                }
+                        }
+                }
+
+                // Disable Volta / Slate on lowered ceiling cells directly fronting/underneath an arched door
+                for (y = 0; y < mapheight; y++)
+                {
+                        for (x = 0; x < mapwidth; x++)
+                        {
+                                if ((tilemap[x][y] & 0x80) && (tileheight[x][y].flags & TH_ARCH_CUTOUT))
+                                {
+                                        tileheight[x][y].flags |= TH_NO_VAULT;
+                                        for (d = 0; d < 4; d++)
+                                        {
+                                                int nx = x + cdx[d], ny = y + cdy[d];
+                                                if (nx >= 0 && nx < mapwidth && ny >= 0 && ny < mapheight &&
+                                                    tilemap[nx][ny] == 0 &&
+                                                    tileheight[nx][ny].ceilz <= tileheight[x][y].ceilz + (TILE_UNIT_HEIGHT / 2))
+                                                {
+                                                        tileheight[nx][ny].flags |= TH_NO_VAULT;
+                                                }
+                                        }
+                                }
+                        }
+                }
+        }
+
+        // 5. Preserve ceiling-attached elements (beams/trims, including < half-height) with headroom >= MIN_HEADROOM,
+        // and lower grounded low pedestals/quarter-columns (<= 32) to 16 units so player can walk under high beams & over low bases.
+        for (y = 0; y < mapheight; y++)
+        {
+                for (x = 0; x < mapwidth; x++)
+                {
+                        byte sp = tileheight[x][y].special;
+                        byte osp = orig_sp[x][y];
+                        byte of2 = orig_f2[x][y];
+                        short ofz = orig_fz[x][y];
+                        short ocz = orig_cz[x][y];
+                        short otop = orig_topz[x][y];
+                        short new_cz = tileheight[x][y].ceilz;
+                        boolean is_arch_shape;
+
+                        if (tilemap[x][y] != 0 || sealed_mask[x][y])
+                                continue;
+
+                        if (osp == CELL_GROIN_VAULT)
+                        {
+                                if (of2 & TH2_HANGING)
+                                {
+                                        short orig_span = (otop > ocz) ? (short)(otop - ocz) : (short)(TILE_UNIT_HEIGHT / 2);
+                                        short room_cz = (opt_floor_mode == 1) ? FLOORHIGH_CEILZ : TILE_UNIT_HEIGHT;
+                                        short spr_z = (short)(room_cz - orig_span);
+                                        if (spr_z < MIN_HEADROOM)
+                                                spr_z = MIN_HEADROOM;
+                                        if (spr_z > room_cz)
+                                                spr_z = room_cz;
+                                        tileheight[x][y].special = CELL_GROIN_VAULT;
+                                        tileheight[x][y].flags |= TH_ARCH_CUTOUT;
+                                        tileheight[x][y].flags2 |= TH2_HANGING;
+                                        tileheight[x][y].ceilz = spr_z;
+                                        tileheight[x][y].sp_topz = room_cz;
+                                }
+                                else if (opt_floor_mode == 0)
+                                {
+                                        tileheight[x][y].special = CELL_NORMAL;
+                                        tileheight[x][y].flags &= ~TH_ARCH_CUTOUT;
+                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT;
+                                        tileheight[x][y].sp_topz = TILE_UNIT_HEIGHT;
+                                }
+                                else
+                                {
+                                        tileheight[x][y].special = CELL_GROIN_VAULT;
+                                        tileheight[x][y].flags |= TH_ARCH_CUTOUT;
+                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT;
+                                        tileheight[x][y].sp_topz = FLOORHIGH_CEILZ;
+                                }
+                                continue;
+                        }
+
+                        is_arch_shape = (sp == CELL_QUARTERCOL || sp == CELL_QUARTERBOX ||
+                                         sp == CELL_SMALLBOX  || sp == CELL_OPEN_PILLAR ||
+                                         sp == CELL_CONCAVE32 || sp == CELL_PANEL ||
+                                         sp == CELL_FLOOR_SPRITE || sp == CELL_FILL90 ||
+                                         sp == CELL_FULL90 || sp == CELL_FILL180);
+                        if (!is_arch_shape)
+                                continue;
+
+                        if (of2 & TH2_HANGING)
+                        {
+                                if (osp == CELL_FLOOR_SPRITE)
+                                {
+                                        short thick = (of2 & TH2_FSPR_THICK) ? 4 : 0;
+                                        tileheight[x][y].flags2 |= TH2_HANGING;
+                                        tileheight[x][y].sp_topz = (short)(new_cz - thick);
+                                }
+                                else
+                                {
+                                        short orig_thick = (ocz > otop) ? (short)(ocz - otop) : (TILE_UNIT_HEIGHT / 2);
+                                        short bot = (short)(new_cz - orig_thick);
+                                        if (bot < MIN_HEADROOM)
+                                                bot = MIN_HEADROOM;
+                                        if (bot > new_cz)
+                                                bot = new_cz;
+                                        tileheight[x][y].flags2 |= TH2_HANGING;
+                                        tileheight[x][y].sp_topz = bot;
+                                }
+                        }
+                        else if ((of2 & (TH2_OFFSET32 | TH2_OFFSET64)) ||
+                                 (osp == CELL_QUARTERBOX && (orig_fillet[x][y] & 0x60) && otop > ofz + (TILE_UNIT_HEIGHT / 2)))
+                        {
+                                short off_z = (of2 & TH2_OFFSET64)
+                                              ? TILE_UNIT_HEIGHT
+                                              : ((of2 & TH2_OFFSET32)
+                                                 ? (TILE_UNIT_HEIGHT / 2)
+                                                 : ((osp == CELL_QUARTERBOX && (orig_fillet[x][y] & 0x60))
+                                                    ? (short)(otop - (TILE_UNIT_HEIGHT / 2) - ofz) : 0));
+                                short obot = (short)(ofz + off_z);
+                                short othick = (otop > obot) ? (short)(otop - obot) : (TILE_UNIT_HEIGHT / 2);
+                                if (obot >= ofz + (TILE_UNIT_HEIGHT / 2))
+                                {
+                                        short bot = (short)(new_cz - othick);
+                                        if (bot < MIN_HEADROOM)
+                                                bot = MIN_HEADROOM;
+                                        if (bot > new_cz)
+                                                bot = new_cz;
+                                        tileheight[x][y].flags2 |= TH2_HANGING;
+                                        tileheight[x][y].sp_topz = bot;
+                                        strip_plat_ceil[x][y] = 0;
+                                }
+                                else if (sp == CELL_QUARTERCOL || sp == CELL_QUARTERBOX ||
+                                         sp == CELL_SMALLBOX || sp == CELL_OPEN_PILLAR || sp == CELL_CONCAVE32)
+                                {
+                                        tileheight[x][y].sp_topz = MAX_STEP_UP;
+                                }
+                        }
+                        else if (otop > ofz && otop <= ofz + (TILE_UNIT_HEIGHT / 2))
+                        {
+                                if (sp == CELL_QUARTERCOL || sp == CELL_QUARTERBOX ||
+                                    sp == CELL_SMALLBOX || sp == CELL_OPEN_PILLAR || sp == CELL_CONCAVE32)
+                                {
+                                        short low_h = (short)(otop - ofz);
+                                        if (low_h > MAX_STEP_UP)
+                                                low_h = MAX_STEP_UP;
+                                        tileheight[x][y].sp_topz = low_h;
+                                }
+                                else if (sp == CELL_FLOOR_SPRITE)
+                                {
+                                        short thick = (of2 & TH2_FSPR_THICK) ? 4 : 0;
+                                        tileheight[x][y].sp_topz = thick;
+                                }
+                        }
+                }
+        }
+
+        // Keep partial-height architectural rendering/collision active in both OFF and FloorHigh
+        opt_high_ceil = true;
+}
+
+void RebuildLevelForFloorMode (void)
+{
+        int x, y;
+        if (!base_has_snapshot)
+                return;
+
+        for (y = 0; y < mapheight; y++)
+        {
+                for (x = 0; x < mapwidth; x++)
+                {
+                        byte t = base_tilemap[x][y];
+                        tilemap[x][y] = t;
+                        bridge_posts[x][y] = base_bridge_posts[x][y];
+                        walltex_map[x][y] = base_walltex_map[x][y];
+                        floor_tex_map[x][y] = base_floor_tex_map[x][y];
+                        ceil_tex_map[x][y] = base_ceil_tex_map[x][y];
+                        if ((unsigned long)actorat[x][y] < 256UL)
+                                actorat[x][y] = (t != 0) ? (objtype *)(unsigned long)t : NULL;
+                }
+        }
+
+        InitTileHeights ();
+        if (player != NULL)
+        {
+                player->z = opt_high_ceil
+                            ? GetPointTileFloorZ (player->tilex, player->tiley, player->x, player->y)
+                            : 0;
+                player->vz = 0;
+        }
+}
+
 void InitTileHeights (void)
 {
         int x, y;
@@ -711,7 +1406,10 @@ void InitTileHeights (void)
 
         any_floor_sprites = 0;
         point_light_cnt = 0;
+        memset(strip_plat_ceil, 0, sizeof(strip_plat_ceil));
         memset(light_tile_mask, 0, sizeof(light_tile_mask));
+        memset(tile_light_cnt, 0, sizeof(tile_light_cnt));
+        memset(tile_light_rval2, 0, sizeof(tile_light_rval2));
         for (x = 0; x < mapwidth; x++)
         {
                 for (y = 0; y < mapheight; y++)
@@ -965,6 +1663,34 @@ void InitTileHeights (void)
                 }
         }
 
+        // Auto-detect "+" cross intersections of two 1-tile arched corridors -> CELL_GROIN_VAULT
+        for (x = 1; x < mapwidth - 1; x++)
+        {
+                for (y = 1; y < mapheight - 1; y++)
+                {
+                        boolean has_ew_arch, has_ns_arch;
+                        if (tilemap[x][y] != 0 || tileheight[x][y].special != CELL_NORMAL ||
+                            (tileheight[x][y].flags & TH_SKY))
+                                continue;
+                        if (IsWallSolidForHeight(x - 1, y) || IsWallSolidForHeight(x + 1, y) ||
+                            IsWallSolidForHeight(x, y - 1) || IsWallSolidForHeight(x, y + 1))
+                                continue;
+                        if (!IsWallSolidForHeight(x - 1, y - 1) || !IsWallSolidForHeight(x + 1, y - 1) ||
+                            !IsWallSolidForHeight(x - 1, y + 1) || !IsWallSolidForHeight(x + 1, y + 1))
+                                continue;
+                        has_ew_arch = ((tileheight[x - 1][y].flags & TH_ARCH_CUTOUT) != 0) ||
+                                      ((tileheight[x + 1][y].flags & TH_ARCH_CUTOUT) != 0);
+                        has_ns_arch = ((tileheight[x][y - 1].flags & TH_ARCH_CUTOUT) != 0) ||
+                                      ((tileheight[x][y + 1].flags & TH_ARCH_CUTOUT) != 0);
+                        if (has_ew_arch && has_ns_arch)
+                        {
+                                tileheight[x][y].special = CELL_GROIN_VAULT;
+                                tileheight[x][y].ceilz = TILE_UNIT_HEIGHT;
+                                tileheight[x][y].flags |= TH_ARCH_CUTOUT;
+                        }
+                }
+        }
+
         // Second pass: detect convex staircase wall corners (CELL_BEVEL90)
         for (x = 1; x < mapwidth - 1; x++)
         {
@@ -1070,7 +1796,7 @@ void InitTileHeights (void)
 
         // Third pass: find dominant wall texture per area for floor texturing
         {
-                static short wall_counts[NUMAREAS][64];
+                static short wall_counts[NUMAREAS][MAXWALLTILES];
                 int a, w;
                 memset(wall_counts, 0, sizeof(wall_counts));
 
@@ -1098,8 +1824,13 @@ void InitTileHeights (void)
                                         if (nx >= 0 && nx < mapwidth && ny >= 0 && ny < mapheight)
                                         {
                                                 byte wt = tilemap[nx][ny];
-                                                if (wt != 0 && !(wt & 0x80) && wt != 64 && (wt & 63) > 0)
-                                                        wall_counts[area][PlainWallTile(wt & 63)]++;
+                                                if (wt != 0 && !(wt & 0x80) && wt != 64)
+                                                {
+                                                        word widx = (walltex_map[nx][ny] > 0 && walltex_map[nx][ny] < MAXWALLTILES)
+                                                                    ? walltex_map[nx][ny] : (word)(wt & 63);
+                                                        if (widx > 0 && widx < MAXWALLTILES)
+                                                                wall_counts[area][PlainWallTile(widx)]++;
+                                                }
                                         }
                                 }
                         }
@@ -1109,7 +1840,7 @@ void InitTileHeights (void)
                 {
                         int best_w = 1;
                         short best_c = 0;
-                        for (w = 1; w < 64; w++)
+                        for (w = 1; w < MAXWALLTILES; w++)
                         {
                                 if (wall_counts[a][w] > best_c)
                                 {
@@ -1145,23 +1876,23 @@ void InitTileHeights (void)
                                 if (vert)
                                 {
                                         if (y > 0 && tilemap[x][y - 1] != 0 && !(tilemap[x][y - 1] & 0x80) && tilemap[x][y - 1] != 64)
-                                                s1 = PlainWallTile(tilemap[x][y - 1] & 63);
+                                                s1 = PlainWallTile(walltex_map[x][y - 1] > 0 ? walltex_map[x][y - 1] : (word)(tilemap[x][y - 1] & 63));
                                         if (y < mapheight - 1 && tilemap[x][y + 1] != 0 && !(tilemap[x][y + 1] & 0x80) && tilemap[x][y + 1] != 64)
-                                                s2 = PlainWallTile(tilemap[x][y + 1] & 63);
+                                                s2 = PlainWallTile(walltex_map[x][y + 1] > 0 ? walltex_map[x][y + 1] : (word)(tilemap[x][y + 1] & 63));
                                 }
                                 else
                                 {
                                         if (x > 0 && tilemap[x - 1][y] != 0 && !(tilemap[x - 1][y] & 0x80) && tilemap[x - 1][y] != 64)
-                                                s1 = PlainWallTile(tilemap[x - 1][y] & 63);
+                                                s1 = PlainWallTile(walltex_map[x - 1][y] > 0 ? walltex_map[x - 1][y] : (word)(tilemap[x - 1][y] & 63));
                                         if (x < mapwidth - 1 && tilemap[x + 1][y] != 0 && !(tilemap[x + 1][y] & 0x80) && tilemap[x + 1][y] != 64)
-                                                s2 = PlainWallTile(tilemap[x + 1][y] & 63);
+                                                s2 = PlainWallTile(walltex_map[x + 1][y] > 0 ? walltex_map[x + 1][y] : (word)(tilemap[x + 1][y] & 63));
                                 }
                                 if (s1 > 0 && s1 == dw_area) dw = s1;
                                 else if (s2 > 0 && s2 == dw_area) dw = s2;
                                 else if (s1 > 0) dw = s1;
                                 else if (s2 > 0) dw = s2;
                                 else if (dw_area > 0) dw = dw_area;
-                                tileheight[x][y].archtex = (byte)dw;
+                                tileheight[x][y].archtex = (word)dw;
                         }
                 }
         }
@@ -1371,12 +2102,12 @@ void InitTileHeights (void)
                                 else if (oid >= 451 && oid <= 456)
                                 {
                                         word p2 = MAPSPOT(x, y, 2);
-                                        int c_tex = (p2 >> 8) & 63;
-                                        int f_tex = p2 & 63;
+                                        int c_tex = (ceil_tex_map[x][y] > 0) ? (int)ceil_tex_map[x][y] : ((p2 >> 8) & 63);
+                                        int f_tex = (floor_tex_map[x][y] > 0) ? (int)floor_tex_map[x][y] : (p2 & 63);
                                         tileheight[x][y].special = CELL_PANEL;
                                         if (ccode != 7) tileheight[x][y].flags &= ~TH_ARCH_CUTOUT;
                                         tilefillet[x][y] = (byte)(oid - 451);
-                                        tileheight[x][y].archtex = (byte)(c_tex > 0 ? c_tex : (f_tex > 0 ? f_tex : 0));
+                                        tileheight[x][y].archtex = (word)(c_tex > 0 ? c_tex : (f_tex > 0 ? f_tex : 0));
                                         if (bridge_posts[x][y] & 1)
                                                 tileheight[x][y].flags2 |= TH2_PANEL_PASS;
                                         if ((bridge_posts[x][y] >> 1) & 0x7F)
@@ -1510,13 +2241,23 @@ void InitTileHeights (void)
                                         tilefillet[x][y] = cm ? cm : 1;
                                         bridge_posts[x][y] = 0;
                                 }
-                                if (oid == 260 || (oid >= 280 && oid <= 283) || (oid >= 295 && oid <= 299) ||
+                                else if (oid == 262)
+                                {
+                                        word p2v = MAPSPOT(x, y, 2);
+                                        int sph = ((p2v >> 6) & 3) | (((p2v >> 14) & 3) << 2);
+                                        tileheight[x][y].special = CELL_GROIN_VAULT;
+                                        tileheight[x][y].flags |= TH_ARCH_CUTOUT;
+                                        tilefillet[x][y] = 0;
+                                        if (ccode == 0 && sph != 15)
+                                                tileheight[x][y].ceilz = (short)(tileheight[x][y].floorz + TILE_UNIT_HEIGHT);
+                                }
+                                if (oid == 260 || oid == 262 || (oid >= 280 && oid <= 283) || (oid >= 295 && oid <= 299) ||
                                     (oid >= 351 && oid <= 365) || (oid >= 411 && oid <= 429) ||
                                     (oid >= 431 && oid <= 450) || (oid >= 504 && oid <= 511))
                                 {
-                                        int c_tex = (MAPSPOT(x, y, 2) >> 8) & 63;
+                                        int c_tex = (ceil_tex_map[x][y] > 0) ? (int)ceil_tex_map[x][y] : ((MAPSPOT(x, y, 2) >> 8) & 63);
                                         if (c_tex > 0)
-                                                tileheight[x][y].archtex = (byte)c_tex;
+                                                tileheight[x][y].archtex = (word)c_tex;
                                 }
                                 if (walltex_map[x][y] > 0)
                                         tileheight[x][y].archtex = walltex_map[x][y];
@@ -1653,12 +2394,13 @@ void InitTileHeights (void)
                                         int nx = x + ndx[dir];
                                         int ny = y + ndy[dir];
                                         byte wt = tilemap[x][y];
-                                        int arch_w = (wt != 64 && (wt & 63) > 0) ? PlainWallTile(wt & 63) : 1;
+                                        int arch_w = (walltex_map[x][y] > 0) ? PlainWallTile(walltex_map[x][y])
+                                                   : ((wt != 64 && (wt & 63) > 0) ? PlainWallTile(wt & 63) : 1);
                                         boolean has_arch = ((oid >= 397 && oid <= 400) || half_sx || half_dx);
 
                                         tileheight[x][y].special = CELL_WALL_NICHE;
                                         tilefillet[x][y] = (byte)(half_sx ? 1 : (half_dx ? 2 : 0));
-                                        tileheight[x][y].archtex = (byte)arch_w;
+                                        tileheight[x][y].archtex = (word)arch_w;
                                         tileheight[x][y].flags = (byte)(dir << 1);
 
                                         if (nx >= 0 && nx < mapwidth && ny >= 0 && ny < mapheight && tilemap[nx][ny] == 0)
@@ -1741,11 +2483,11 @@ void InitTileHeights (void)
                                                 tileheight[x][y].archtex = walltex_map[x][y];
                                         else if (tileheight[x][y].archtex == 0)
                                         {
-                                                int s1 = vert ? ((y > 0 && tilemap[x][y - 1] && !(tilemap[x][y - 1] & 0x80) && tilemap[x][y - 1] != 64) ? PlainWallTile(tilemap[x][y - 1] & 63) : 0)
-                                                              : ((x > 0 && tilemap[x - 1][y] && !(tilemap[x - 1][y] & 0x80) && tilemap[x - 1][y] != 64) ? PlainWallTile(tilemap[x - 1][y] & 63) : 0);
-                                                int s2 = vert ? ((y < mapheight - 1 && tilemap[x][y + 1] && !(tilemap[x][y + 1] & 0x80) && tilemap[x][y + 1] != 64) ? PlainWallTile(tilemap[x][y + 1] & 63) : 0)
-                                                              : ((x < mapwidth - 1 && tilemap[x + 1][y] && !(tilemap[x + 1][y] & 0x80) && tilemap[x + 1][y] != 64) ? PlainWallTile(tilemap[x + 1][y] & 63) : 0);
-                                                tileheight[x][y].archtex = (byte)(s1 > 0 ? s1 : (s2 > 0 ? s2 : 1));
+                                                int s1 = vert ? ((y > 0 && tilemap[x][y - 1] && !(tilemap[x][y - 1] & 0x80) && tilemap[x][y - 1] != 64) ? PlainWallTile(walltex_map[x][y - 1] > 0 ? walltex_map[x][y - 1] : (word)(tilemap[x][y - 1] & 63)) : 0)
+                                                              : ((x > 0 && tilemap[x - 1][y] && !(tilemap[x - 1][y] & 0x80) && tilemap[x - 1][y] != 64) ? PlainWallTile(walltex_map[x - 1][y] > 0 ? walltex_map[x - 1][y] : (word)(tilemap[x - 1][y] & 63)) : 0);
+                                                int s2 = vert ? ((y < mapheight - 1 && tilemap[x][y + 1] && !(tilemap[x][y + 1] & 0x80) && tilemap[x][y + 1] != 64) ? PlainWallTile(walltex_map[x][y + 1] > 0 ? walltex_map[x][y + 1] : (word)(tilemap[x][y + 1] & 63)) : 0)
+                                                              : ((x < mapwidth - 1 && tilemap[x + 1][y] && !(tilemap[x + 1][y] & 0x80) && tilemap[x + 1][y] != 64) ? PlainWallTile(walltex_map[x + 1][y] > 0 ? walltex_map[x + 1][y] : (word)(tilemap[x + 1][y] & 63)) : 0);
+                                                tileheight[x][y].archtex = (word)(s1 > 0 ? s1 : (s2 > 0 ? s2 : 1));
                                         }
                                 }
                                 else if ((oid >= 404 && oid <= 406) || (oid >= 284 && oid <= 288))
@@ -1777,11 +2519,11 @@ void InitTileHeights (void)
                                                 tileheight[x][y].archtex = walltex_map[x][y];
                                         else if (tileheight[x][y].archtex == 0)
                                         {
-                                                int s1 = vert ? ((y > 0 && tilemap[x][y - 1] && !(tilemap[x][y - 1] & 0x80) && tilemap[x][y - 1] != 64) ? PlainWallTile(tilemap[x][y - 1] & 63) : 0)
-                                                              : ((x > 0 && tilemap[x - 1][y] && !(tilemap[x - 1][y] & 0x80) && tilemap[x - 1][y] != 64) ? PlainWallTile(tilemap[x - 1][y] & 63) : 0);
-                                                int s2 = vert ? ((y < mapheight - 1 && tilemap[x][y + 1] && !(tilemap[x][y + 1] & 0x80) && tilemap[x][y + 1] != 64) ? PlainWallTile(tilemap[x][y + 1] & 63) : 0)
-                                                              : ((x < mapwidth - 1 && tilemap[x + 1][y] && !(tilemap[x + 1][y] & 0x80) && tilemap[x + 1][y] != 64) ? PlainWallTile(tilemap[x + 1][y] & 63) : 0);
-                                                tileheight[x][y].archtex = (byte)(s1 > 0 ? s1 : (s2 > 0 ? s2 : 1));
+                                                int s1 = vert ? ((y > 0 && tilemap[x][y - 1] && !(tilemap[x][y - 1] & 0x80) && tilemap[x][y - 1] != 64) ? PlainWallTile(walltex_map[x][y - 1] > 0 ? walltex_map[x][y - 1] : (word)(tilemap[x][y - 1] & 63)) : 0)
+                                                              : ((x > 0 && tilemap[x - 1][y] && !(tilemap[x - 1][y] & 0x80) && tilemap[x - 1][y] != 64) ? PlainWallTile(walltex_map[x - 1][y] > 0 ? walltex_map[x - 1][y] : (word)(tilemap[x - 1][y] & 63)) : 0);
+                                                int s2 = vert ? ((y < mapheight - 1 && tilemap[x][y + 1] && !(tilemap[x][y + 1] & 0x80) && tilemap[x][y + 1] != 64) ? PlainWallTile(walltex_map[x][y + 1] > 0 ? walltex_map[x][y + 1] : (word)(tilemap[x][y + 1] & 63)) : 0)
+                                                              : ((x < mapwidth - 1 && tilemap[x + 1][y] && !(tilemap[x + 1][y] & 0x80) && tilemap[x + 1][y] != 64) ? PlainWallTile(walltex_map[x + 1][y] > 0 ? walltex_map[x + 1][y] : (word)(tilemap[x + 1][y] & 63)) : 0);
+                                                tileheight[x][y].archtex = (word)(s1 > 0 ? s1 : (s2 > 0 ? s2 : 1));
                                         }
                                 }
                         }
@@ -2336,6 +3078,17 @@ void InitTileHeights (void)
                                         if (wz < fz + 2) wz = (short)(fz + 2);
                                         tileheight[x][y].sp_topz = wz;
                                 }
+                                else if (tileheight[x][y].special == CELL_GROIN_VAULT)
+                                {
+                                        bz = (short)(ref_cz - (TILE_UNIT_HEIGHT / 2));
+                                        if (bz < fz + MIN_HEADROOM)
+                                                bz = (short)(fz + MIN_HEADROOM);
+                                        if (bz > ref_cz)
+                                                bz = ref_cz;
+                                        tileheight[x][y].ceilz = bz;
+                                        tileheight[x][y].sp_topz = ref_cz;
+                                        tileheight[x][y].flags |= TH_ARCH_CUTOUT;
+                                }
                                 else
                                 {
                                         bz = (short)(ref_cz - (TILE_UNIT_HEIGHT / 2));
@@ -2484,6 +3237,9 @@ void InitTileHeights (void)
                                                 ? adj_upper_fz : cz;
                                 }
                         }
+                        if (tilemap[x][y] == 0 && tileheight[x][y].special == CELL_GROIN_VAULT &&
+                            !(tileheight[x][y].flags2 & TH2_HANGING))
+                                tileheight[x][y].sp_topz = (short)(tileheight[x][y].ceilz + (TILE_UNIT_HEIGHT / 2));
 
                         if (tilemap[x][y] == 0 && tilefillet[x][y] != 0)
                         {
@@ -2543,6 +3299,11 @@ void InitTileHeights (void)
                 }
         }
 
+        if (opt_floor_mode != 2)
+                ApplyFlatFloorModePass ();
+        else
+                opt_high_ceil = true;
+
         // Per-cell Floor & Ceiling texture overrides from Plane 2 (0 = auto area texture)
         for (y = 0; y < mapheight; y++)
         {
@@ -2550,13 +3311,15 @@ void InitTileHeights (void)
                 {
                         int idx = (y << mapshift) + x;
                         word atile = MAPSPOT(x, y, 0);
+                        word solid_w = (walltex_map[x][y] > 0 && walltex_map[x][y] < MAXWALLTILES)
+                                       ? walltex_map[x][y] : (word)(tilemap[x][y] & 63);
                         int def_pic = (tilemap[x][y] != 0 && !(tilemap[x][y] & 0x80) && tilemap[x][y] != 64)
-                                      ? horizwall[PlainWallTile(tilemap[x][y] & 63)]
+                                      ? horizwall[PlainWallTile(solid_w)]
                                       : ((atile >= AREATILE && atile < AREATILE + NUMAREAS)
                                          ? area_floor_tex[atile - AREATILE] : horizwall[35]);
                         word p2 = MAPSPOT(x, y, 2);
-                        int f_tile = p2 & 63;
-                        int c_tile = (p2 >> 8) & 63;
+                        int f_tile = (floor_tex_map[x][y] > 0) ? (int)floor_tex_map[x][y] : (p2 & 63);
+                        int c_tile = (ceil_tex_map[x][y] > 0) ? (int)ceil_tex_map[x][y] : ((p2 >> 8) & 63);
                         byte sp = tileheight[x][y].special;
                         if (sp == CELL_PANEL)
                         {
@@ -2564,7 +3327,7 @@ void InitTileHeights (void)
                                 {
                                         int dom_w = (atile >= AREATILE && atile < AREATILE + NUMAREAS)
                                                     ? area_dom_wall[atile - AREATILE] : 1;
-                                        tileheight[x][y].archtex = (byte)(dom_w > 0 ? dom_w : 1);
+                                        tileheight[x][y].archtex = (word)(dom_w > 0 ? dom_w : 1);
                                 }
                                 c_tile = 0;
                         }
@@ -2573,16 +3336,16 @@ void InitTileHeights (void)
                                 if (tileheight[x][y].archtex == 0)
                                 {
                                         if (sp == CELL_TRAPDOOR)
-                                                tileheight[x][y].archtex = (byte)(c_tile > 0 ? c_tile : 35);
+                                                tileheight[x][y].archtex = (word)(c_tile > 0 ? c_tile : 35);
                                         else if (f_tile > 0)
-                                                tileheight[x][y].archtex = (byte)f_tile;
+                                                tileheight[x][y].archtex = (word)f_tile;
                                         else if (c_tile > 0)
-                                                tileheight[x][y].archtex = (byte)c_tile;
+                                                tileheight[x][y].archtex = (word)c_tile;
                                         else
                                         {
                                                 int dom_w = (atile >= AREATILE && atile < AREATILE + NUMAREAS)
                                                             ? area_dom_wall[atile - AREATILE] : 1;
-                                                tileheight[x][y].archtex = (byte)(dom_w > 0 ? dom_w : 1);
+                                                tileheight[x][y].archtex = (word)(dom_w > 0 ? dom_w : 1);
                                         }
                                 }
                                 c_tile = 0;
@@ -2600,8 +3363,53 @@ void InitTileHeights (void)
                                 else
                                         c_tile = 0;
                         }
+                        if (strip_plat_ceil[x][y])
+                                c_tile = 0;
                         tile_floor_pic[idx] = (f_tile > 0) ? (word)horizwall[f_tile] : (word)def_pic;
                         tile_ceil_pic[idx]  = (c_tile > 0) ? (word)horizwall[c_tile] : (word)def_pic;
+                }
+        }
+
+        // Propagate room ceiling texture onto removed bridge / platform tiles
+        if (opt_floor_mode != 2)
+        {
+                static byte plat_done[MAPSIZE][MAPSIZE];
+                static const int pcdx[4] = {-1, 1, 0, 0};
+                static const int pcdy[4] = {0, 0, -1, 1};
+                int pass;
+                memset (plat_done, 0, sizeof(plat_done));
+                for (pass = 0; pass < 8; pass++)
+                {
+                        boolean any_rem = false;
+                        for (y = 0; y < mapheight; y++)
+                        {
+                                for (x = 0; x < mapwidth; x++)
+                                {
+                                        int d;
+                                        word atile;
+                                        if (!strip_plat_ceil[x][y] || plat_done[x][y])
+                                                continue;
+                                        atile = MAPSPOT(x, y, 0);
+                                        for (d = 0; d < 4; d++)
+                                        {
+                                                int nx = x + pcdx[d], ny = y + pcdy[d];
+                                                if (nx >= 0 && nx < mapwidth && ny >= 0 && ny < mapheight &&
+                                                    tilemap[nx][ny] == 0 &&
+                                                    (!strip_plat_ceil[nx][ny] || plat_done[nx][ny]) &&
+                                                    !(tileheight[nx][ny].flags2 & TH2_HANGING) &&
+                                                    MAPSPOT(nx, ny, 0) == atile)
+                                                {
+                                                        tile_ceil_pic[(y << mapshift) + x] = tile_ceil_pic[(ny << mapshift) + nx];
+                                                        plat_done[x][y] = 1;
+                                                        break;
+                                                }
+                                        }
+                                        if (!plat_done[x][y])
+                                                any_rem = true;
+                                }
+                        }
+                        if (!any_rem)
+                                break;
                 }
         }
 
@@ -2946,8 +3754,15 @@ void InitTileHeights (void)
                                 {
                                         int nx = ref_tx + dx, ny = ref_ty + dy;
                                         long tx0, tx1, ty0, ty1, px, py;
+                                        long dx_min, dy_min;
                                         boolean reach_ok = false;
                                         if (nx < 0 || nx >= mapwidth || ny < 0 || ny >= mapheight)
+                                                continue;
+                                        dx_min = (pl->x64 < ((long)nx << 6)) ? (((long)nx << 6) - pl->x64)
+                                                 : ((pl->x64 > ((long)(nx + 1) << 6) - 1L) ? (pl->x64 - ((long)(nx + 1) << 6) + 1L) : 0L);
+                                        dy_min = (pl->y64 < ((long)ny << 6)) ? (((long)ny << 6) - pl->y64)
+                                                 : ((pl->y64 > ((long)(ny + 1) << 6) - 1L) ? (pl->y64 - ((long)(ny + 1) << 6) + 1L) : 0L);
+                                        if (dx_min * dx_min + dy_min * dy_min > 9216L)
                                                 continue;
                                         tx0 = ((long)nx << 6) + 2L;
                                         tx1 = ((long)(nx + 1) << 6) - 2L;
@@ -2976,10 +3791,69 @@ void InitTileHeights (void)
                                         }
                                         if (reach_ok)
                                         {
-                                                pl->reach[dy + 2][dx + 2] = 1;
-                                                light_tile_mask[nx][ny] = 1;
+                                                boolean clear_rect = true;
+                                                int xlo = (ref_tx < nx) ? ref_tx : nx;
+                                                int xhi = (ref_tx > nx) ? ref_tx : nx;
+                                                int ylo = (ref_ty < ny) ? ref_ty : ny;
+                                                int yhi = (ref_ty > ny) ? ref_ty : ny;
+                                                int rx, ry;
+                                                for (ry = ylo; ry <= yhi && clear_rect; ry++)
+                                                {
+                                                        for (rx = xlo; rx <= xhi; rx++)
+                                                        {
+                                                                byte rtm = tilemap[rx][ry];
+                                                                if (rtm != 0 && !(rtm & 0x80))
+                                                                {
+                                                                        clear_rect = false;
+                                                                        break;
+                                                                }
+                                                        }
+                                                }
+                                                {
+                                                        byte rval = clear_rect ? 1 : 2;
+                                                        byte cnt = tile_light_cnt[nx][ny];
+                                                        byte lidx = (byte)(point_light_cnt - 1);
+                                                        pl->reach[dy + 2][dx + 2] = rval;
+                                                        light_tile_mask[nx][ny] = 1;
+                                                        if (rval == 2 &&
+                                                            (nx != (int)pl->tx || ny != (int)pl->ty ||
+                                                             tileheight[nx][ny].special == CELL_WALL_NICHE ||
+                                                             tileheight[nx][ny].special == CELL_DIAG45))
+                                                        {
+                                                                tile_light_rval2[nx][ny] = 1;
+                                                        }
+                                                        if (cnt < MAX_TILE_LIGHTS)
+                                                        {
+                                                                tile_light_ids[nx][ny][cnt] = lidx;
+                                                                tile_light_cnt[nx][ny] = (byte)(cnt + 1);
+                                                        }
+                                                        else
+                                                        {
+                                                                tile_light_cnt[nx][ny] = 255;
+                                                                tile_light_rval2[nx][ny] = 1;
+                                                        }
+                                                }
                                         }
                                 }
+                        }
+                }
+        }
+
+        // Apply WMX2 door-attached teleporters (v5) before registering bidirectional returns
+        {
+                int dt;
+                for (dt = 0; dt < ext_door_tele_cnt; dt++)
+                {
+                        int tx = ext_door_teles[dt].tx;
+                        int ty = ext_door_teles[dt].ty;
+                        if (tx < mapwidth && ty < mapheight && (tilemap[tx][ty] & 0x80))
+                        {
+                                teleport_map[tx][ty].active = 1;
+                                teleport_map[tx][ty].bidir = 0;
+                                teleport_map[tx][ty].on_open = 1;
+                                teleport_map[tx][ty].fizzle = ext_door_teles[dt].fizzle;
+                                teleport_map[tx][ty].dest_x = ext_door_teles[dt].dest_x;
+                                teleport_map[tx][ty].dest_y = ext_door_teles[dt].dest_y;
                         }
                 }
         }
@@ -4234,9 +5108,13 @@ void SetupGameLevel (void)
 // Load optional per-cell wall/riser texture sidecar (WMTEX.WL6) before InitTileHeights
 //
         memset (walltex_map, 0, sizeof(walltex_map));
+        memset (floor_tex_map, 0, sizeof(floor_tex_map));
+        memset (ceil_tex_map, 0, sizeof(ceil_tex_map));
+        memset (vault_slate_map, 0, sizeof(vault_slate_map));
         memset (cell_light_map, 0, sizeof(cell_light_map));
         ext_light_cnt = 0;
         ext_sprite_cnt = 0;
+        ext_door_tele_cnt = 0;
         {
                 FILE *wtfp = fopen ("WMTEX.WL6", "rb");
                 if (wtfp)
@@ -4259,17 +5137,17 @@ void SetupGameLevel (void)
                                                 int wx, wy;
                                                 for (wy = 0; wy < MAPSIZE; wy++)
                                                         for (wx = 0; wx < MAPSIZE; wx++)
-                                                                walltex_map[wx][wy] = (byte)(buf[wy * MAPSIZE + wx] & 63);
+                                                                walltex_map[wx][wy] = (word)buf[wy * MAPSIZE + wx];
                                         }
                                 }
                                 ext_off = 6L + (long)num_maps * (long)(MAPSIZE * MAPSIZE);
                                 fseek (wtfp, ext_off, SEEK_SET);
                                 if (fread (xhdr, 1, 4, wtfp) == 4 &&
                                     xhdr[0] == 'W' && xhdr[1] == 'M' && xhdr[2] == 'X' && xhdr[3] == '2' &&
-                                    fread (&ver, 2, 1, wtfp) == 1 && (ver == 1 || ver == 2) &&
+                                    fread (&ver, 2, 1, wtfp) == 1 && (ver >= 1 && ver <= 5) &&
                                     fread (&mcnt, 2, 1, wtfp) == 1)
                                 {
-                                        int rec_sz = (ver == 2) ? 6 : 4;
+                                        int rec_sz = (ver >= 2) ? 6 : 4;
                                         for (mi = 0; mi < mcnt; mi++)
                                         {
                                                 word map_idx = 0, n_lt = 0, n_sp = 0, k;
@@ -4286,7 +5164,7 @@ void SetupGameLevel (void)
                                                                 ext_light_t *el = &ext_lights[ext_light_cnt++];
                                                                 el->tx = rec[0];
                                                                 el->ty = rec[1];
-                                                                if (ver == 2)
+                                                                if (ver >= 2)
                                                                 {
                                                                         el->subx = rec[2];
                                                                         el->suby = rec[3];
@@ -4321,6 +5199,63 @@ void SetupGameLevel (void)
                                                                 es->rot_lock = rec[7];
                                                         }
                                                 }
+                                                if (ver >= 3)
+                                                {
+                                                        word n_tx = 0;
+                                                        if (fread (&n_tx, 2, 1, wtfp) != 1) break;
+                                                        for (k = 0; k < n_tx; k++)
+                                                        {
+                                                                byte trec[8];
+                                                                if (fread (trec, 1, 8, wtfp) != 8) break;
+                                                                if (map_idx == (word)gamestate.mapon &&
+                                                                    trec[0] < MAPSIZE && trec[1] < MAPSIZE)
+                                                                {
+                                                                        word w_id = (word)(trec[2] | ((word)trec[3] << 8));
+                                                                        word f_id = (word)(trec[4] | ((word)trec[5] << 8));
+                                                                        word c_id = (word)(trec[6] | ((word)trec[7] << 8));
+                                                                        if (w_id > 0 && w_id < MAXWALLTILES)
+                                                                                walltex_map[trec[0]][trec[1]] = w_id;
+                                                                        if (f_id > 0 && f_id < MAXWALLTILES)
+                                                                                floor_tex_map[trec[0]][trec[1]] = f_id;
+                                                                        if (c_id > 0 && c_id < MAXWALLTILES)
+                                                                                ceil_tex_map[trec[0]][trec[1]] = c_id;
+                                                                }
+                                                        }
+                                                }
+                                                if (ver >= 4)
+                                                {
+                                                        word n_vs = 0;
+                                                        if (fread (&n_vs, 2, 1, wtfp) != 1) break;
+                                                        for (k = 0; k < n_vs; k++)
+                                                        {
+                                                                byte vrec[3];
+                                                                if (fread (vrec, 1, 3, wtfp) != 3) break;
+                                                                if (map_idx == (word)gamestate.mapon &&
+                                                                    vrec[0] < MAPSIZE && vrec[1] < MAPSIZE)
+                                                                        vault_slate_map[vrec[0]][vrec[1]] = vrec[2];
+                                                        }
+                                                }
+                                                if (ver >= 5)
+                                                {
+                                                        word n_dt = 0;
+                                                        if (fread (&n_dt, 2, 1, wtfp) != 1) break;
+                                                        for (k = 0; k < n_dt; k++)
+                                                        {
+                                                                byte drec[5];
+                                                                if (fread (drec, 1, 5, wtfp) != 5) break;
+                                                                if (map_idx == (word)gamestate.mapon &&
+                                                                    drec[0] < MAPSIZE && drec[1] < MAPSIZE &&
+                                                                    ext_door_tele_cnt < MAXDOORS)
+                                                                {
+                                                                        ext_door_teles[ext_door_tele_cnt].tx = drec[0];
+                                                                        ext_door_teles[ext_door_tele_cnt].ty = drec[1];
+                                                                        ext_door_teles[ext_door_tele_cnt].dest_x = drec[2];
+                                                                        ext_door_teles[ext_door_tele_cnt].dest_y = drec[3];
+                                                                        ext_door_teles[ext_door_tele_cnt].fizzle = drec[4];
+                                                                        ext_door_tele_cnt++;
+                                                                }
+                                                        }
+                                                }
                                         }
                                 }
                         }
@@ -4331,6 +5266,7 @@ void SetupGameLevel (void)
 //
 // compute per-tile floor/ceiling heights after ambush markers and WMTEX/WMX2 sidecar are loaded
 //
+        SnapshotLevelForFloorMode ();
         InitTileHeights ();
         SpawnExtSprites ();
 

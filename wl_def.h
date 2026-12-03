@@ -132,7 +132,7 @@ typedef struct
 #define MAXACTORS               150                             // max number of nazis, etc / map
 #define MAXSTATS                400                             // max number of lamps, bonus, etc
 #define MAXDOORS                64                              // max number of sliding doors
-#define MAXWALLTILES    64                              // max number of wall tiles
+#define MAXWALLTILES            512                             // max number of wall/floor/door tiles
 
 //
 // tile constants
@@ -1029,7 +1029,11 @@ extern  objtype         *actorat[MAPSIZE][MAPSIZE];
 #define BPOST_SE         0x080
 #define BPOST_C          0x100
 extern word bridge_posts[MAPSIZE][MAPSIZE];
-extern byte walltex_map[MAPSIZE][MAPSIZE];
+extern word walltex_map[MAPSIZE][MAPSIZE];
+extern word floor_tex_map[MAPSIZE][MAPSIZE];
+extern word ceil_tex_map[MAPSIZE][MAPSIZE];
+extern word upper_wall_tex[MAXWALLTILES];
+extern byte wall_tex_cat[MAXWALLTILES];
 
 // Concave 90-degree corner fillet bitmask (per open room tile)
 #define FILLET_NW        0x01
@@ -1074,7 +1078,8 @@ typedef enum
         CELL_FLOOR_SPRITE,      // decoration sprite lying flat on the floor (rotated N/E/S/W)
         CELL_LIGHT,             // 3D spherical point light (center / ceiling / wall with 3 progressive tiers)
         CELL_BEVEL_CURVE,       // convex rounded wall corner(s) (R=32 around cell center)
-        CELL_CONCAVE32          // concave corner carve-out(s) on open cell (R=32 centered on corner vertex)
+        CELL_CONCAVE32,         // concave corner carve-out(s) on open cell (R=32 centered on corner vertex)
+        CELL_GROIN_VAULT        // cross-intersecting barrel vaults (volta a crociera)
 } specialcell_t;
 
 extern  byte            panel_sprite_map[MAPSIZE][MAPSIZE];
@@ -1095,6 +1100,10 @@ typedef struct
 extern  pointlight_t    point_lights[MAX_POINT_LIGHTS];
 extern  int             point_light_cnt;
 extern  byte            light_tile_mask[MAPSIZE][MAPSIZE];
+#define MAX_TILE_LIGHTS 12
+extern  byte            tile_light_cnt[MAPSIZE][MAPSIZE];
+extern  byte            tile_light_ids[MAPSIZE][MAPSIZE][MAX_TILE_LIGHTS];
+extern  byte            tile_light_rval2[MAPSIZE][MAPSIZE];
 
 typedef struct
 {
@@ -1138,12 +1147,14 @@ typedef struct
         byte    fizzle;
         byte    dest_x;
         byte    dest_y;
+        byte    on_open;
 } teleport_t;
 extern  teleport_t      teleport_map[MAPSIZE][MAPSIZE];
 extern  int             teleport_lock_tx;
 extern  int             teleport_lock_ty;
 void    ResetTeleporterState (void);
 void    CheckPlayerTeleport (void);
+void    TriggerDoorTeleport (int dtx, int dty);
 
 typedef struct
 {
@@ -1152,11 +1163,12 @@ typedef struct
         short   sp_topz;        // special cell stop Z (ceilz by default, or hanging bot Z if TH2_HANGING)
         byte    flags;          // reserved for slopes, stair direction, etc.
         byte    flags2;         // secondary flags (TH2_HANGING)
-        byte    archtex;        // optional wall pic override for architraves/steps/panels
+        word    archtex;        // optional wall pic override for architraves/steps/panels
         byte    special;        // specialcell_t type
 } tileheight_t;
 
 extern  tileheight_t    tileheight[MAPSIZE][MAPSIZE];
+extern  byte            vault_slate_map[MAPSIZE][MAPSIZE];
 extern  byte            tilefillet[MAPSIZE][MAPSIZE];
 extern  byte            plat_fillet[MAPSIZE][MAPSIZE];
 extern  byte            plat_bevel[MAPSIZE][MAPSIZE];
@@ -1171,6 +1183,7 @@ extern  boolean         opt_planes;
 extern  boolean         opt_room_light;
 extern  boolean         opt_floors;
 extern  boolean         opt_high_ceil;
+extern  int             opt_floor_mode;
 extern  boolean         opt_subfloors;
 extern  boolean         opt_shadows;
 extern  boolean         opt_lights;
@@ -1184,13 +1197,17 @@ extern  short           cam_blend;
 extern  long            cam_eye_x, cam_eye_y;
 extern  short           cam_eye_z;
 extern  short           cam_auto_pitch;
+#define FLOORHIGH_CEILZ (TILE_UNIT_HEIGHT + (TILE_UNIT_HEIGHT / 2))
 #define MAX_STEP_UP     16
 #define MIN_HEADROOM    48
 void    InitTileHeights (void);
+void    RebuildLevelForFloorMode (void);
 int     GetCurveStairStep (byte fillet, long rx, long ry, boolean is_square);
 short   GetPointTileFloorZ (int tx, int ty, fixed wx, fixed wy);
 short   GetPointTileCeilZ (int tx, int ty, fixed wx, fixed wy);
-byte    PlainWallTile (byte wt);
+word    PlainWallTile (word wt);
+void    LoadCustomPalette (void);
+void    LoadWallMeta (void);
 
 extern  objtype         *player;
 

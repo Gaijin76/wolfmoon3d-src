@@ -56,7 +56,7 @@ CP_iteminfo
         SndItems={SM_X,SM_Y1,12,0,52},
         LSItems={LSM_X,LSM_Y,10,0,24},
         CtlItems={CTL_X,CTL_Y,6,-1,56},
-        GfxItems={CTL_X,CTL_Y-46,12,0,56},
+        GfxItems={CTL_X,CTL_Y-52,12,0,56},
         CusItems={8,CST_Y+13*2,9,-1,0},
         NewEitems={NE_X,NE_Y,11,0,88},
         NewItems={NM_X,NM_Y,4,2,24};
@@ -2072,8 +2072,8 @@ CP_itemtype GfxMenu[] =
         {1, "Room Light",   0},
         {1, "Floors",       0},
         {1, "Multifloors",  0},
-        {1, "Volta",        0},
-        {1, "Slate",        0},
+        {1, "FloorHigh",    0},
+        {1, "Volta/Slate",  0},
         {1, "3rd Person",   0},
         {1, "Shadows",      0},
         {1, "Lights",       0}
@@ -2082,7 +2082,7 @@ CP_itemtype GfxMenu[] =
 void DrawGfxMenu(void)
 {
         int x, y;
-        int gy = CTL_Y - 46;
+        int gy = CTL_Y - 52;
 
         ClearMScreen();
         DrawStripes(10);
@@ -2112,13 +2112,13 @@ void DrawGfxMenu(void)
         VWB_DrawPic(x, y, opt_floors ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
 
         y = gy + 3 + 78;
-        VWB_DrawPic(x, y, opt_high_ceil ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+        VWB_DrawPic(x, y, (opt_floor_mode == 2) ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
 
         y = gy + 3 + 91;
-        VWB_DrawPic(x, y, (opt_vault == 1) ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+        VWB_DrawPic(x, y, (opt_floor_mode == 1) ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
 
         y = gy + 3 + 104;
-        VWB_DrawPic(x, y, (opt_vault == 2) ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+        VWB_DrawPic(x, y, opt_vault ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
 
         y = gy + 3 + 117;
         VWB_DrawPic(x, y, opt_thirdperson ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
@@ -2177,17 +2177,23 @@ int CP_Graphics(int)
                                 ShootSnd();
                                 break;
                         case 6:
-                                opt_high_ceil = (boolean)!opt_high_ceil;
+                                opt_floor_mode = (opt_floor_mode == 2) ? 0 : 2;
+                                opt_high_ceil = true;
+                                if (ingame)
+                                        RebuildLevelForFloorMode();
                                 DrawGfxMenu();
                                 ShootSnd();
                                 break;
                         case 7:
-                                opt_vault = (opt_vault == 1) ? 0 : 1;
+                                opt_floor_mode = (opt_floor_mode == 1) ? 0 : 1;
+                                opt_high_ceil = true;
+                                if (ingame)
+                                        RebuildLevelForFloorMode();
                                 DrawGfxMenu();
                                 ShootSnd();
                                 break;
                         case 8:
-                                opt_vault = (opt_vault == 2) ? 0 : 2;
+                                opt_vault = opt_vault ? 0 : 1;
                                 DrawGfxMenu();
                                 ShootSnd();
                                 break;

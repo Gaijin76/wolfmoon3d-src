@@ -293,4 +293,361 @@ _AsmDrawPlaneRow proc near
         ret
 _AsmDrawPlaneRow endp
 
+;============================================================================
+; void __cdecl AsmDrawVaultSpanBlend(byte *vmem, int count, long z_fp, long z_step,
+;                                    long v_fp, long v_step, const byte *tex_base,
+;                                    const byte *btex_base, const byte *slut,
+;                                    int mode, const byte *blend_lut)
+; mode: 0 = clamp row [3..60], normal v
+;       1 = tall wall row (ztop=128), normal v
+;       2 = tall wall row (ztop=128), flipped v
+;============================================================================
+public _AsmDrawVaultSpanBlend
+_AsmDrawVaultSpanBlend proc near
+        push    ebx
+        push    esi
+        push    edi
+        push    ebp
+
+        mov     ecx, [esp + 24]         ; count
+        test    ecx, ecx
+        jle     @@vsb_done
+
+        mov     edi, [esp + 20]         ; vmem
+        mov     edx, [esp + 28]         ; z_fp
+        mov     ebx, [esp + 36]         ; v_fp
+        mov     ebp, [esp + 52]         ; slut (always non-NULL)
+        mov     eax, [esp + 56]         ; mode
+        test    eax, eax
+        jz      @@vsb_clamp
+        cmp     eax, 1
+        je      @@vsb_norm
+        jmp     @@vsb_flip
+
+@@vsb_clamp:
+        mov     eax, ebx
+        sar     eax, 16
+        and     eax, 63
+        shl     eax, 6
+        mov     esi, edx
+        sar     esi, 16
+        not     esi
+        and     esi, 63
+        cmp     esi, 3
+        jge     @@vsb_c60
+        mov     esi, 3
+        jmp     @@vsb_px
+@@vsb_c60:
+        cmp     esi, 60
+        jle     @@vsb_px
+        mov     esi, 60
+@@vsb_px:
+        add     esi, eax                ; tex_off
+        mov     eax, [esp + 44]         ; tex_base
+        movzx   eax, byte ptr [eax + esi]
+        shl     eax, 8
+        add     esi, [esp + 48]         ; btex_base + tex_off
+        movzx   esi, byte ptr [esi]
+        or      eax, esi
+        add     eax, [esp + 60]         ; blend_lut
+        movzx   eax, byte ptr [eax]
+        mov     al, [ebp + eax]
+        mov     [edi], al
+        add     edi, 80
+        add     edx, [esp + 32]         ; z_step
+        add     ebx, [esp + 40]         ; v_step
+        dec     ecx
+        jnz     @@vsb_clamp
+        jmp     @@vsb_done
+
+@@vsb_norm:
+        mov     eax, ebx
+        sar     eax, 16
+        and     eax, 63
+        shl     eax, 6
+        mov     esi, edx
+        sar     esi, 16
+        not     esi
+        and     esi, 63
+        jz      @@vsbn_r1
+        cmp     esi, 63
+        je      @@vsbn_r62
+        jmp     @@vsbn_px
+@@vsbn_r1:
+        mov     esi, 1
+        jmp     @@vsbn_px
+@@vsbn_r62:
+        mov     esi, 62
+@@vsbn_px:
+        add     esi, eax                ; tex_off
+        mov     eax, [esp + 44]         ; tex_base
+        movzx   eax, byte ptr [eax + esi]
+        shl     eax, 8
+        add     esi, [esp + 48]         ; btex_base + tex_off
+        movzx   esi, byte ptr [esi]
+        or      eax, esi
+        add     eax, [esp + 60]         ; blend_lut
+        movzx   eax, byte ptr [eax]
+        mov     al, [ebp + eax]
+        mov     [edi], al
+        add     edi, 80
+        add     edx, [esp + 32]         ; z_step
+        add     ebx, [esp + 40]         ; v_step
+        dec     ecx
+        jnz     @@vsb_norm
+        jmp     @@vsb_done
+
+@@vsb_flip:
+        mov     eax, ebx
+        sar     eax, 16
+        and     eax, 63
+        xor     eax, 63
+        shl     eax, 6
+        mov     esi, edx
+        sar     esi, 16
+        not     esi
+        and     esi, 63
+        jz      @@vsbf_r1
+        cmp     esi, 63
+        je      @@vsbf_r62
+        jmp     @@vsbf_px
+@@vsbf_r1:
+        mov     esi, 1
+        jmp     @@vsbf_px
+@@vsbf_r62:
+        mov     esi, 62
+@@vsbf_px:
+        add     esi, eax                ; tex_off
+        mov     eax, [esp + 44]         ; tex_base
+        movzx   eax, byte ptr [eax + esi]
+        shl     eax, 8
+        add     esi, [esp + 48]         ; btex_base + tex_off
+        movzx   esi, byte ptr [esi]
+        or      eax, esi
+        add     eax, [esp + 60]         ; blend_lut
+        movzx   eax, byte ptr [eax]
+        mov     al, [ebp + eax]
+        mov     [edi], al
+        add     edi, 80
+        add     edx, [esp + 32]         ; z_step
+        add     ebx, [esp + 40]         ; v_step
+        dec     ecx
+        jnz     @@vsb_flip
+
+@@vsb_done:
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ebx
+        ret
+_AsmDrawVaultSpanBlend endp
+
+;============================================================================
+; int __cdecl AsmPatchPointLightSpan(
+;     byte *dst, int count, long wx, long wy, long step4_x, long step4_y,
+;     byte *const *tile_ptrs, const word *map0, const byte *area_dark,
+;     const byte *const *luts6, const void *asm_pls, const byte *layer_pl_ok,
+;     const byte *tile_pl_cnt, const byte *tile_pl_ids,
+;     const byte *tile_pl_rval2, int player_dark)
+; Returns 1 if completely handled in ASM, 0 if C fallback is needed.
+;============================================================================
+public _AsmPatchPointLightSpan
+_AsmPatchPointLightSpan proc near
+        push    ebx
+        push    esi
+        push    edi
+        push    ebp
+        sub     esp, 88
+
+        mov     ecx, [esp + 112]        ; count
+        test    ecx, ecx
+        jle     @@pl_ok_ret
+
+        mov     edi, [esp + 108]        ; dst
+        lea     eax, [edi + ecx]
+        mov     [esp + 8], eax          ; end_dst
+        mov     dword ptr [esp + 0], -1 ; prev_tx
+        mov     dword ptr [esp + 4], -1 ; prev_ty
+        mov     dword ptr [esp + 20], 0 ; acnt
+        mov     edx, [esp + 116]        ; wx
+        mov     ebx, [esp + 120]        ; wy
+
+@@pl_loop:
+        mov     eax, edx
+        sar     eax, 16                 ; tx
+        mov     ecx, ebx
+        sar     ecx, 16                 ; ty
+        cmp     eax, [esp + 0]
+        jne     @@pl_newtile
+        cmp     ecx, [esp + 4]
+        jne     @@pl_newtile
+
+@@pl_has_acnt:
+        mov     ecx, [esp + 20]         ; acnt
+        test    ecx, ecx
+        jz      @@pl_next
+
+        mov     eax, edx
+        sar     eax, 10
+        mov     [esp + 72], eax         ; cur_x64
+        mov     eax, ebx
+        sar     eax, 10
+        mov     [esp + 76], eax         ; cur_y64
+        shl     ecx, 2
+        sub     ecx, 4                  ; (acnt - 1) * 4
+        xor     ebp, ebp                ; best = 0
+
+@@pl_kloop:
+        mov     esi, [esp + 24 + ecx]   ; asm_pl_t *pl
+        mov     eax, [esp + 72]         ; cur_x64
+        sub     eax, [esi + 0]          ; dx
+        cmp     eax, -96
+        jl      @@pl_knext
+        cmp     eax, 96
+        jg      @@pl_knext
+        imul    eax, eax
+        mov     [esp + 80], eax         ; dx*dx
+
+        mov     eax, [esp + 76]         ; cur_y64
+        sub     eax, [esi + 4]          ; dy
+        cmp     eax, -96
+        jl      @@pl_knext
+        cmp     eax, 96
+        jg      @@pl_knext
+        imul    eax, eax
+        add     eax, [esp + 80]         ; r2
+        cmp     eax, [esi + 8]          ; pl->r2
+        jg      @@pl_knext
+
+        add     eax, [esi + 12]         ; d2 = r2 + pl->dz2
+        mov     esi, 1
+        cmp     eax, 4096
+        jg      @@pl_nb
+        mov     esi, 2
+        cmp     eax, 1024
+        jg      @@pl_nb
+        mov     esi, 3
+@@pl_nb:
+        cmp     esi, ebp
+        jle     @@pl_knext
+        mov     ebp, esi
+        cmp     ebp, 3
+        je      @@pl_kdone
+@@pl_knext:
+        sub     ecx, 4
+        jge     @@pl_kloop
+
+@@pl_kdone:
+        test    ebp, ebp
+        jz      @@pl_next
+
+        mov     eax, edx
+        shr     eax, 4
+        mov     ecx, ebx
+        shr     ecx, 10
+        and     eax, 0fc0h
+        and     ecx, 63
+        or      eax, ecx
+        mov     esi, [esp + 12]         ; cur_ftex
+        movzx   eax, byte ptr [esi + eax]
+        mov     esi, [esp + 16]         ; cur_luts3
+        mov     esi, [esi + ebp * 4 - 4]
+        mov     al, [esi + eax]
+        mov     [edi], al
+
+@@pl_next:
+        inc     edi
+        add     edx, [esp + 124]        ; step4_x
+        add     ebx, [esp + 128]        ; step4_y
+        cmp     edi, [esp + 8]          ; end_dst
+        jb      @@pl_loop
+        jmp     @@pl_ok_ret
+
+@@pl_newtile:
+        mov     [esp + 0], eax          ; prev_tx = tx
+        mov     [esp + 4], ecx          ; prev_ty = ty
+        mov     dword ptr [esp + 20], 0 ; acnt = 0
+        cmp     eax, 64
+        jae     @@pl_next
+        cmp     ecx, 64
+        jae     @@pl_next
+
+        mov     esi, eax
+        shl     esi, 6
+        add     esi, ecx                ; (tx << 6) + ty
+        mov     ebp, [esp + 164]        ; tile_pl_rval2
+        cmp     byte ptr [ebp + esi], 0
+        jne     @@pl_fallback
+
+        mov     ebp, [esp + 156]        ; tile_pl_cnt
+        movzx   ebp, byte ptr [ebp + esi]
+        test    ebp, ebp
+        jz      @@pl_next
+        cmp     ebp, 12
+        ja      @@pl_fallback
+
+        lea     esi, [esi + esi * 2]
+        shl     esi, 2
+        add     esi, [esp + 160]        ; &tile_pl_ids[tx][ty][0]
+        mov     [esp + 84], ebp         ; tcnt_tmp
+        xor     ecx, ecx
+@@pl_add_loop:
+        movzx   eax, byte ptr [esi + ecx] ; li
+        mov     ebp, [esp + 152]        ; layer_pl_ok
+        cmp     byte ptr [ebp + eax], 0
+        je      @@pl_add_skip
+        shl     eax, 4                  ; li * 16
+        add     eax, [esp + 148]        ; &asm_pls[li]
+        mov     ebp, [esp + 20]         ; acnt
+        mov     [esp + 24 + ebp * 4], eax
+        inc     ebp
+        mov     [esp + 20], ebp
+@@pl_add_skip:
+        inc     ecx
+        cmp     ecx, [esp + 84]
+        jb      @@pl_add_loop
+
+        cmp     dword ptr [esp + 20], 0
+        je      @@pl_next
+
+        mov     eax, [esp + 4]          ; ty
+        shl     eax, 6
+        add     eax, [esp + 0]          ; (ty << 6) + tx
+        mov     esi, [esp + 132]        ; tile_ptrs
+        mov     esi, [esi + eax * 4]
+        mov     [esp + 12], esi         ; cur_ftex
+        mov     esi, [esp + 136]        ; map0
+        movzx   eax, word ptr [esi + eax * 2]
+        mov     ecx, [esp + 144]        ; luts6
+        sub     eax, AREATILE
+        cmp     eax, NUMAREAS
+        jae     @@pl_use_pdark
+        mov     esi, [esp + 140]        ; area_dark
+        cmp     byte ptr [esi + eax], 0
+        je      @@pl_set_lut
+        add     ecx, 12
+        jmp     @@pl_set_lut
+@@pl_use_pdark:
+        cmp     dword ptr [esp + 168], 0 ; player_dark
+        je      @@pl_set_lut
+        add     ecx, 12
+@@pl_set_lut:
+        mov     [esp + 16], ecx         ; cur_luts3
+        jmp     @@pl_has_acnt
+
+@@pl_fallback:
+        xor     eax, eax
+        jmp     @@pl_ret
+
+@@pl_ok_ret:
+        mov     eax, 1
+@@pl_ret:
+        add     esp, 88
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ebx
+        ret
+_AsmPatchPointLightSpan endp
+
 end

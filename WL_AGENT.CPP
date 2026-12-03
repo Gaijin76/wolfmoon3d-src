@@ -1113,6 +1113,42 @@ static boolean CanPassBevelCurve (const objtype *ob, int tx, int ty)
         return true;
 }
 
+static boolean CanPassEdgeDoorSlab (const objtype *ob, int tx, int ty)
+{
+        int dnum;
+        byte dsp, edge;
+        boolean vert;
+        long base, smin, smax, ppos;
+
+        if (ob != player || (unsigned)tx >= (unsigned)mapwidth || (unsigned)ty >= (unsigned)mapheight)
+                return false;
+        dnum = tilemap[tx][ty] & 0x7f;
+        dsp = tileheight[tx][ty].special;
+        if (dsp == CELL_DOOR_REVOLVE)
+                return false;
+        edge = dooredge[dnum];
+        if (dsp == CELL_DOOR_SWING || dsp == CELL_DOOR_PIVOT)
+        {
+                if (edge == 2)
+                        return false;
+                vert = doorobjlist[dnum].vertical;
+                base = (long)(vert ? tx : ty) << TILESHIFT;
+                if (edge == 0) { smin = base; smax = base + 0x1000L; }
+                else           { smin = base + 0xF000L; smax = base + 0xFFFFL; }
+        }
+        else
+        {
+                if (edge == 0)
+                        return false;
+                vert = doorobjlist[dnum].vertical;
+                base = (long)(vert ? tx : ty) << TILESHIFT;
+                if (edge == 1) { smin = base + 0x1000L; smax = base + 0x2000L; }
+                else           { smin = base + 0xE000L; smax = base + 0xF000L; }
+        }
+        ppos = vert ? ob->x : ob->y;
+        return (ppos + PLAYERSIZE < smin || ppos - PLAYERSIZE > smax);
+}
+
 boolean TryMove (objtype *ob)
 {
         int                     xl,yl,xh,yh,x,y;
@@ -1133,6 +1169,7 @@ boolean TryMove (objtype *ob)
         for (y=yl;y<=yh;y++)
 				for (x=xl;x<=xh;x++)
 				{
+					boolean pass_door_slab = false;
 					check = actorat[x][y];
 					if (check && check<objlist)
 					{
@@ -1157,6 +1194,10 @@ boolean TryMove (objtype *ob)
 										return false;
 									break;
 							}
+						}
+						else if ((tilemap[x][y] & 0x80) && CanPassEdgeDoorSlab(ob, x, y))
+						{
+							pass_door_slab = true;
 						}
 						else if (opt_high_ceil &&
 						         !(tileheight[x][y].flags2 & TH2_HANGING) &&
@@ -1184,7 +1225,7 @@ boolean TryMove (objtype *ob)
 						else
 							return false;
 					}
-					if (!check || check >= objlist)
+					if (!check || check >= objlist || pass_door_slab)
 					{
 						byte sp = tileheight[x][y].special;
 						long cx = ob->x, cy = ob->y;
@@ -1193,10 +1234,11 @@ boolean TryMove (objtype *ob)
 						short fz, cz, eff_z = ob->z, max_step = MAX_STEP_UP;
 						if (IsOpenSpecialType(sp) && !CanPassQuarterShape(ob, x, y))
 							return false;
-						if (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
-						    sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
-						    sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE ||
-						    (tileheight[x][y].flags & TH_SLOPE_CEIL))
+						if (opt_high_ceil &&
+						    (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
+						     sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
+						     sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE ||
+						     (tileheight[x][y].flags & TH_SLOPE_CEIL)))
 						{
 							long tx0 = (long)x << TILESHIFT, ty0 = (long)y << TILESHIFT;
 							if (cx < tx0) cx = tx0; else if (cx > tx0 + 0xffffL) cx = tx0 + 0xffffL;
@@ -1240,13 +1282,21 @@ boolean TryMove (objtype *ob)
 							else
 								fz = base_fz;
 						}
-						else if (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
-						    sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
-						    sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE)
+						else if (opt_high_ceil &&
+						    (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
+						     sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
+						     sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE))
 							fz = GetPointTileFloorZ(x, y, cx, cy);
 						else if (opt_high_ceil && tilemap[x][y] != 0 && !(tilemap[x][y] & 0x80) &&
 						         !(tileheight[x][y].flags2 & TH2_HANGING) &&
 						         tileheight[x][y].sp_topz < tileheight[x][y].ceilz)
+							fz = tileheight[x][y].sp_topz;
+						else if (opt_high_ceil && IsOpenSpecialType(sp) &&
+						         !(tileheight[x][y].flags2 & TH2_HANGING) &&
+						         tileheight[x][y].sp_topz < cz &&
+						         tileheight[x][y].sp_topz > tileheight[x][y].floorz &&
+						         tileheight[x][y].sp_topz <= ob->z + MAX_STEP_UP &&
+						         IsInsideQuarterFootprint(ob, x, y))
 							fz = tileheight[x][y].sp_topz;
 						else
 							fz = opt_high_ceil ? tileheight[x][y].floorz : 0;
@@ -1384,9 +1434,10 @@ static short CalcGroundZ (const objtype *ob)
                         if (tilemap[tx][ty] == 0 || (tilemap[tx][ty] & 0x80))
                         {
                                 short fz, max_g_up;
-                                if (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
-                                    sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
-                                    sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE)
+                                if (opt_high_ceil &&
+                                    (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
+                                     sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
+                                     sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE))
                                 {
                                         long cx = ob->x, cy = ob->y;
                                         long tx0 = (long)tx << TILESHIFT, ty0 = (long)ty << TILESHIFT;
@@ -1682,6 +1733,23 @@ void Cmd_Use (void)
         }
 
         doornum = tilemap[checkx][checky];
+        {
+                int cur_door = ((unsigned)player->tilex < (unsigned)mapwidth &&
+                                (unsigned)player->tiley < (unsigned)mapheight)
+                               ? tilemap[player->tilex][player->tiley] : 0;
+                if (!buttonheld[bt_use] && (cur_door & 0x80) &&
+                    (doorobjlist[cur_door & 0x7f].action == dr_closed ||
+                     doorobjlist[cur_door & 0x7f].action == dr_closing) &&
+                    *(mapsegs[1]+(checky<<mapshift)+checkx) != PUSHABLETILE &&
+                    doornum != ELEVATORTILE && !(doornum & 0x80) &&
+                    !((unsigned)checkx < (unsigned)mapwidth && (unsigned)checky < (unsigned)mapheight &&
+                      trapdoor_map[checkx][checky] > 0))
+                {
+                        buttonheld[bt_use] = true;
+                        OperateDoor (cur_door & ~0x80);
+                        return;
+                }
+        }
         if (*(mapsegs[1]+(checky<<mapshift)+checkx) == PUSHABLETILE)
         {
         //
@@ -1757,41 +1825,15 @@ void ResetTeleporterState (void)
         teleport_lock_ty = -1;
 }
 
-void CheckPlayerTeleport (void)
+static void ExecuteTeleport (int dx, int dy, byte fizzle)
 {
-        int ptx, pty, dx, dy;
-        const teleport_t *tp;
         word atile;
-
-        if (!player)
-                return;
-        ptx = (int)player->tilex;
-        pty = (int)player->tiley;
-        if (ptx < 0 || ptx >= mapwidth || pty < 0 || pty >= mapheight)
-                return;
-
-        ptx = player->tilex;
-        pty = player->tiley;
-        if (teleport_lock_tx >= 0)
-        {
-                if (ptx == teleport_lock_tx && pty == teleport_lock_ty)
-                        return;
-                teleport_lock_tx = -1;
-                teleport_lock_ty = -1;
-        }
-
-        tp = &teleport_map[ptx][pty];
-        if (!tp->active)
-                return;
-
-        dx = tp->dest_x;
-        dy = tp->dest_y;
         if (dx < 0 || dx >= mapwidth || dy < 0 || dy >= mapheight)
                 return;
         if (tilemap[dx][dy] != 0 && !(tilemap[dx][dy] & 0x80))
                 return;
 
-        if (tp->fizzle == 1)
+        if (fizzle == 1)
         {
                 FinishPaletteShifts ();
                 vbuf += screenofs;
@@ -1801,7 +1843,7 @@ void CheckPlayerTeleport (void)
                 vbuf -= screenofs;
                 fizzlein = true;
         }
-        else if (tp->fizzle == 2)
+        else if (fizzle == 2)
         {
                 FinishPaletteShifts ();
                 fizzlein = true;
@@ -1826,6 +1868,46 @@ void CheckPlayerTeleport (void)
 
         teleport_lock_tx = dx;
         teleport_lock_ty = dy;
+}
+
+void TriggerDoorTeleport (int dtx, int dty)
+{
+        const teleport_t *tp;
+        if (!player || (unsigned)dtx >= (unsigned)mapwidth || (unsigned)dty >= (unsigned)mapheight)
+                return;
+        tp = &teleport_map[dtx][dty];
+        if (!tp->active)
+                return;
+        ExecuteTeleport (tp->dest_x, tp->dest_y, tp->fizzle);
+}
+
+void CheckPlayerTeleport (void)
+{
+        int ptx, pty;
+        const teleport_t *tp;
+
+        if (!player)
+                return;
+        ptx = (int)player->tilex;
+        pty = (int)player->tiley;
+        if (ptx < 0 || ptx >= mapwidth || pty < 0 || pty >= mapheight)
+                return;
+
+        if (teleport_lock_tx >= 0)
+        {
+                if (ptx == teleport_lock_tx && pty == teleport_lock_ty)
+                        return;
+                teleport_lock_tx = -1;
+                teleport_lock_ty = -1;
+        }
+
+        tp = &teleport_map[ptx][pty];
+        if (!tp->active || tp->on_open)
+                return;
+        if ((tilemap[ptx][pty] & 0x80) && actorat[ptx][pty] != NULL)
+                return;
+
+        ExecuteTeleport (tp->dest_x, tp->dest_y, tp->fizzle);
 }
 
 void SpawnPlayer (int tilex, int tiley, int dir)
@@ -2360,7 +2442,7 @@ void    T_Player (objtype *ob)
                 short ground_z = CalcGroundZ(ob);
                 short target_eye;
 
-                if (opt_high_ceil && (Keyboard[sc_J] || Keyboard[sc_E]) && ob->vz == 0 && ob->z <= ground_z)
+                if (opt_floor_mode != 0 && (Keyboard[sc_J] || Keyboard[sc_E]) && ob->vz == 0 && ob->z <= ground_z)
                 {
                         short head_cz = (tileheight[ob->tilex][ob->tiley].flags & TH_SKY)
                                         ? 1000 : GetPointTileCeilZ(ob->tilex, ob->tiley, ob->x, ob->y);

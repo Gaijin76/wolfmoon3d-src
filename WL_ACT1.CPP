@@ -601,6 +601,18 @@ void OperateDoor (int door)
         {
         case dr_closed:
         case dr_closing:
+                {
+                        int dtx = doorobjlist[door].tilex;
+                        int dty = doorobjlist[door].tiley;
+                        if (dtx >= 0 && dtx < mapwidth && dty >= 0 && dty < mapheight &&
+                            teleport_map[dtx][dty].active && teleport_map[dtx][dty].on_open)
+                        {
+                                if (player && player->areanumber < NUMAREAS)
+                                        PlaySoundLocTile(OPENDOORSND, dtx, dty);
+                                TriggerDoorTeleport(dtx, dty);
+                                return;
+                        }
+                }
                 OpenDoor (door);
                 break;
         case dr_open:
