@@ -788,11 +788,16 @@ void LoadCustomPalette (void)
         }
 }
 
+spr_anim_t spr_anims[MAX_SPR_ANIMS];
+int spr_anim_cnt = 0;
+
 void LoadWallMeta (void)
 {
         FILE *uf;
         memset (upper_wall_tex, 0, sizeof(upper_wall_tex));
         memset (wall_tex_cat, 0, sizeof(wall_tex_cat));
+        memset (spr_anims, 0, sizeof(spr_anims));
+        spr_anim_cnt = 0;
         uf = fopen ("WMUPTEX.WL6", "rb");
         if (uf)
         {
@@ -803,20 +808,111 @@ void LoadWallMeta (void)
                     fread (&ver, 2, 1, uf) == 1 && ver == 1 &&
                     fread (&cnt, 2, 1, uf) == 1)
                 {
-                        if (cnt > MAXWALLTILES) cnt = MAXWALLTILES;
-                        for (i = 0; i < cnt; i++)
+                        word read_cnt = cnt;
+                        for (i = 0; i < read_cnt; i++)
                         {
                                 word up = 0;
                                 byte cat = 0, flg = 0;
                                 if (fread (&up, 2, 1, uf) != 1) break;
                                 if (fread (&cat, 1, 1, uf) != 1) break;
                                 if (fread (&flg, 1, 1, uf) != 1) break;
-                                upper_wall_tex[i] = (up < MAXWALLTILES) ? up : 0;
-                                wall_tex_cat[i] = cat;
+                                if (i < MAXWALLTILES)
+                                {
+                                        upper_wall_tex[i] = (up < MAXWALLTILES) ? up : 0;
+                                        wall_tex_cat[i] = cat;
+                                }
+                        }
+                        if (fread (hdr, 1, 4, uf) == 4 &&
+                            hdr[0] == 'S' && hdr[1] == 'P' && hdr[2] == 'A' && hdr[3] == 'N')
+                        {
+                                word acnt = 0;
+                                if (fread (&acnt, 2, 1, uf) == 1)
+                                {
+                                        for (i = 0; i < acnt; i++)
+                                        {
+                                                spr_anim_t sa;
+                                                if (fread (&sa, sizeof(spr_anim_t), 1, uf) != 1) break;
+                                                if (spr_anim_cnt < MAX_SPR_ANIMS)
+                                                        spr_anims[spr_anim_cnt++] = sa;
+                                        }
+                                }
                         }
                 }
                 fclose (uf);
         }
+        /* Keep Wolf3D decorative/banner walls on ground floor only: upper +1 tier uses plain matching wall */
+        {
+                int i;
+                for (i = 1; i < MAXWALLTILES; i++)
+                {
+                        if (upper_wall_tex[i] == 0)
+                        {
+                                word pl = PlainWallTile ((word)i);
+                                if (pl != (word)i && pl > 0 && pl < MAXWALLTILES)
+                                        upper_wall_tex[i] = pl;
+                        }
+                }
+        }
+}
+
+static const spr_anim_t *FindSprAnim (short base_shape)
+{
+        int i;
+        word b = (word)base_shape;
+        for (i = 0; i < spr_anim_cnt; i++)
+        {
+                if (spr_anims[i].base_shape == b)
+                        return &spr_anims[i];
+        }
+        return NULL;
+}
+
+short ResolveAnimatedShape (short base_shape, int phase)
+{
+        const spr_anim_t *sa = FindSprAnim (base_shape);
+        longword step;
+        int nframes, idx, max_spr;
+        if (!sa || sa->nframes <= 1 || sa->tics == 0)
+                return base_shape;
+        nframes = (int)sa->nframes;
+        step = (longword)(TimeCount / (longword)sa->tics) + (longword)(phase & 0xFF);
+        if ((sa->flags & SPR_ANIM_PINGPONG) && nframes >= 2)
+        {
+                int cycle = (nframes - 1) * 2;
+                idx = (int)(step % (longword)cycle);
+                if (idx >= nframes)
+                        idx = cycle - idx;
+        }
+        else
+                idx = (int)(step % (longword)nframes);
+        max_spr = PMSoundStart - PMSpriteStart;
+        if (max_spr > 0 && (int)sa->seq_start + idx >= max_spr)
+                return base_shape;
+        return (short)((int)sa->seq_start + idx);
+}
+
+byte GetCustomSpriteFlags (short shapenum)
+{
+        const spr_anim_t *sa = FindSprAnim (shapenum);
+        return sa ? sa->flags : 0;
+}
+
+boolean IsAnimatedLampFrame (short shapenum)
+{
+        int i;
+        word s = (word)shapenum;
+        for (i = 0; i < spr_anim_cnt; i++)
+        {
+                if (!(spr_anims[i].flags & SPR_ANIM_LIGHT))
+                        continue;
+                if (spr_anims[i].base_shape == s)
+                        return true;
+                if (spr_anims[i].nframes > 1 &&
+                    s >= spr_anims[i].seq_start &&
+                    (int)s < (int)spr_anims[i].seq_start + (int)spr_anims[i].nframes)
+                        return true;
+        }
+        return false;
 }
 
 void SignonScreen (void)                        // VGA version

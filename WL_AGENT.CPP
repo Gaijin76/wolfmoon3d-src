@@ -1113,6 +1113,61 @@ static boolean CanPassBevelCurve (const objtype *ob, int tx, int ty)
         return true;
 }
 
+static boolean CanPassCurvedFillet (const objtype *ob, int tx, int ty)
+{
+        byte sp = tileheight[tx][ty].special;
+        byte f = tilefillet[tx][ty];
+        long x0 = (long)tx << TILESHIFT;
+        long y0 = (long)ty << TILESHIFT;
+        long cx, cy, dx, dy, rlim;
+        boolean in_quad = false;
+
+        if (!opt_edge_control || !f)
+                return true;
+
+        if (sp == CELL_FULL90)
+        {
+                cx = x0 + ((f & (FILLET_NW | FILLET_SW)) ? TILEGLOBAL : 0L);
+                cy = y0 + ((f & (FILLET_NW | FILLET_NE)) ? TILEGLOBAL : 0L);
+                if (f & FILLET_NW)      in_quad = (ob->x < cx && ob->y < cy);
+                else if (f & FILLET_NE) in_quad = (ob->x > cx && ob->y < cy);
+                else if (f & FILLET_SW) in_quad = (ob->x < cx && ob->y > cy);
+                else if (f & FILLET_SE) in_quad = (ob->x > cx && ob->y > cy);
+                if (!in_quad)
+                        return true;
+                rlim = (TILEGLOBAL - PLAYERSIZE) >> 8;
+        }
+        else if (sp == CELL_FILL90 || sp == CELL_FILL180)
+        {
+                cx = x0 + 32768L;
+                cy = y0 + 32768L;
+                if ((f & FILLET_NW) && ob->x < cx && ob->y < cy) in_quad = true;
+                else if ((f & FILLET_NE) && ob->x > cx && ob->y < cy) in_quad = true;
+                else if ((f & FILLET_SW) && ob->x < cx && ob->y > cy) in_quad = true;
+                else if ((f & FILLET_SE) && ob->x > cx && ob->y > cy) in_quad = true;
+                if (!in_quad)
+                        return true;
+                rlim = (32768L - PLAYERSIZE) >> 8;
+        }
+        else
+                return true;
+
+        dx = (ob->x - cx) >> 8;
+        dy = (ob->y - cy) >> 8;
+        if (dx * dx + dy * dy <= rlim * rlim)
+                return true;
+
+        if (clip_has_ref && ob == player)
+        {
+                long odx = (clip_ref_x - cx) >> 8;
+                long ody = (clip_ref_y - cy) >> 8;
+                if (odx * odx + ody * ody > rlim * rlim &&
+                    dx * dx + dy * dy < odx * odx + ody * ody)
+                        return true;
+        }
+        return false;
+}
+
 static boolean CanPassEdgeDoorSlab (const objtype *ob, int tx, int ty)
 {
         int dnum;
@@ -1233,6 +1288,8 @@ boolean TryMove (objtype *ob)
 						int cur_ty = (int)(ob->y >> TILESHIFT);
 						short fz, cz, eff_z = ob->z, max_step = MAX_STEP_UP;
 						if (IsOpenSpecialType(sp) && !CanPassQuarterShape(ob, x, y))
+							return false;
+						if (ob == player && !CanPassCurvedFillet(ob, x, y))
 							return false;
 						if (opt_high_ceil &&
 						    (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
@@ -1881,6 +1938,161 @@ void TriggerDoorTeleport (int dtx, int dty)
         ExecuteTeleport (tp->dest_x, tp->dest_y, tp->fizzle);
 }
 
+static int trap_sw_lock_tx = -1;
+static int trap_sw_lock_ty = -1;
+static int trap_hurt_cd = 0;
+
+void ResetFloorTrapState (void)
+{
+        trap_sw_lock_tx = -1;
+        trap_sw_lock_ty = -1;
+        trap_hurt_cd = 0;
+}
+
+static void TriggerTrapCell (int tx, int ty, byte mode, byte dmg)
+{
+        if ((unsigned)tx >= (unsigned)mapwidth || (unsigned)ty >= (unsigned)mapheight)
+                return;
+        if (tilemap[tx][ty] & 0x80)
+        {
+                int d = tilemap[tx][ty] & 0x7f;
+                if (dmg > 0)
+                        door_hazard_dmg[d] = dmg;
+                if (mode == 1)
+                {
+                        door_hazard_disarmed[d] = 1;
+                        if (doorobjlist[d].action == dr_closed || doorobjlist[d].action == dr_closing)
+                                OpenDoor(d);
+                }
+                else
+                {
+                        door_hazard_disarmed[d] = 0;
+                        if (doorobjlist[d].action == dr_open || doorobjlist[d].action == dr_opening)
+                        {
+                                if (door_hazard[d])
+                                {
+                                        doorobjlist[d].action = dr_closing;
+                                        actorat[tx][ty] = 0;
+                                        PlaySoundLocTile(CLOSEDOORSND, tx, ty);
+                                }
+                                else
+                                        CloseDoor(d);
+                        }
+                        else if (!door_unopenable[d])
+                                OpenDoor(d);
+                }
+        }
+        else if (tilemap[tx][ty] == 0 && tileheight[tx][ty].special == CELL_PANEL)
+        {
+                if (dmg > 0)
+                        panel_hazard_dmg[tx][ty] = dmg;
+                if (mode == 1)
+                        panel_hazard_map[tx][ty] |= 2;
+                else
+                {
+                        panel_hazard_map[tx][ty] &= ~2;
+                        if (panel_hazard_map[tx][ty] & 1)
+                                PlaySoundLocTile(CLOSEDOORSND, tx, ty);
+                }
+        }
+}
+
+void CheckPlayerFloorTraps (void)
+{
+        int ptx, pty;
+
+        if (!player)
+                return;
+        if (trap_hurt_cd > 0)
+        {
+                trap_hurt_cd -= (int)tics;
+                if (trap_hurt_cd < 0) trap_hurt_cd = 0;
+        }
+        ptx = (int)player->tilex;
+        pty = (int)player->tiley;
+        if ((unsigned)ptx >= (unsigned)mapwidth || (unsigned)pty >= (unsigned)mapheight)
+                return;
+
+        if (trap_sw_lock_tx >= 0 && (ptx != trap_sw_lock_tx || pty != trap_sw_lock_ty))
+        {
+                trap_sw_lock_tx = -1;
+                trap_sw_lock_ty = -1;
+        }
+        if (trap_switch_map[ptx][pty] > 0 && !(ptx == trap_sw_lock_tx && pty == trap_sw_lock_ty))
+        {
+                const trap_switch_t *sw = &trap_switches[trap_switch_map[ptx][pty] - 1];
+                trap_sw_lock_tx = ptx;
+                trap_sw_lock_ty = pty;
+                if (sw->tgt_x < (byte)mapwidth && sw->tgt_y < (byte)mapheight)
+                {
+                        TriggerTrapCell((int)sw->tgt_x, (int)sw->tgt_y, sw->mode, sw->dmg);
+                }
+                else
+                {
+                        int tx, ty;
+                        int x0 = (ptx >= 2) ? (ptx - 2) : 0;
+                        int x1 = (ptx + 2 < mapwidth) ? (ptx + 2) : (mapwidth - 1);
+                        int y0 = (pty >= 2) ? (pty - 2) : 0;
+                        int y1 = (pty + 2 < mapheight) ? (pty + 2) : (mapheight - 1);
+                        for (ty = y0; ty <= y1; ty++)
+                                for (tx = x0; tx <= x1; tx++)
+                                        TriggerTrapCell(tx, ty, sw->mode, sw->dmg);
+                }
+        }
+
+        if (trap_hurt_cd == 0)
+        {
+                int x0 = (ptx > 0) ? (ptx - 1) : 0;
+                int x1 = (ptx + 1 < mapwidth) ? (ptx + 1) : (mapwidth - 1);
+                int y0 = (pty > 0) ? (pty - 1) : 0;
+                int y1 = (pty + 1 < mapheight) ? (pty + 1) : (mapheight - 1);
+                int tx, ty;
+                for (ty = y0; ty <= y1 && trap_hurt_cd == 0; ty++)
+                {
+                        for (tx = x0; tx <= x1 && trap_hurt_cd == 0; tx++)
+                        {
+                                long cx = ((long)tx << TILESHIFT) + 0x8000L;
+                                long cy = ((long)ty << TILESHIFT) + 0x8000L;
+                                long dx = player->x - cx;
+                                long dy = player->y - cy;
+                                if (dx < 0) dx = -dx;
+                                if (dy < 0) dy = -dy;
+                                if (dx > 0xA000L || dy > 0xA000L)
+                                        continue;
+
+                                if (tilemap[tx][ty] & 0x80)
+                                {
+                                        int d = tilemap[tx][ty] & 0x7f;
+                                        if (door_hazard[d] && !door_hazard_disarmed[d] && doorposition[d] < 0x8000u)
+                                        {
+                                                short d_fz = tileheight[tx][ty].floorz;
+                                                short d_cz = tileheight[tx][ty].ceilz;
+                                                if (player->z + 48 >= d_fz && player->z <= d_cz)
+                                                {
+                                                        int dmg = door_hazard_dmg[d] ? (int)door_hazard_dmg[d] : 15;
+                                                        TakeDamage(dmg, NULL);
+                                                        trap_hurt_cd = 28;
+                                                }
+                                        }
+                                }
+                                else if (tilemap[tx][ty] == 0 && tileheight[tx][ty].special == CELL_PANEL &&
+                                         (panel_hazard_map[tx][ty] & 3) == 1)
+                                {
+                                        short fz = tileheight[tx][ty].floorz;
+                                        short tz = tileheight[tx][ty].sp_topz;
+                                        if (tz <= fz) tz = tileheight[tx][ty].ceilz;
+                                        if (player->z + 48 >= fz && player->z <= tz)
+                                        {
+                                                int dmg = panel_hazard_dmg[tx][ty] ? (int)panel_hazard_dmg[tx][ty] : 15;
+                                                TakeDamage(dmg, NULL);
+                                                trap_hurt_cd = 28;
+                                        }
+                                }
+                        }
+                }
+        }
+}
+
 void CheckPlayerTeleport (void)
 {
         int ptx, pty;
@@ -2125,6 +2337,7 @@ void    T_Attack (objtype *ob)
         player->tilex = (short)(player->x >> TILESHIFT);                // scale to tile values
         player->tiley = (short)(player->y >> TILESHIFT);
         CheckPlayerTeleport ();
+        CheckPlayerFloorTraps ();
 
 //
 // change frame and fire
@@ -2437,6 +2650,7 @@ void    T_Player (objtype *ob)
         player->tilex = (short)(player->x >> TILESHIFT);                // scale to tile values
         player->tiley = (short)(player->y >> TILESHIFT);
         CheckPlayerTeleport ();
+        CheckPlayerFloorTraps ();
 
         {
                 short ground_z = CalcGroundZ(ob);

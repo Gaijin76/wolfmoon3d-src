@@ -879,6 +879,13 @@ void SpawnStand (enemy_t which, int tilex, int tiley, int dir)
                 if (!loadedgame)
                   gamestate.killtotal++;
                 break;
+
+        case en_dog:
+                SpawnNewObj (tilex,tiley,&s_dogpath1);
+                newobj->speed = SPDDOG;
+                if (!loadedgame)
+                  gamestate.killtotal++;
+                break;
         }
 
 

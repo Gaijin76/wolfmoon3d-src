@@ -122,6 +122,22 @@ short GetStaticSpritePic (int stat_idx)
         return statinfo[stat_idx].picnum;
 }
 
+short GetPanelSpritePic (word pid, int phase)
+{
+        short base_sh;
+        int max_spr;
+        if (pid == 0)
+                return -1;
+        if (pid < 1000)
+                base_sh = GetStaticSpritePic((int)pid - 1);
+        else
+                base_sh = (short)(pid - 1000);
+        max_spr = PMSoundStart - PMSpriteStart;
+        if (base_sh < 0 || (max_spr > 0 && base_sh >= max_spr))
+                return -1;
+        return ResolveAnimatedShape(base_sh, phase);
+}
+
 /*
 ===============
 =
@@ -145,7 +161,7 @@ void InitStaticList (void)
 ===============
 */
 
-void SpawnStaticAt (fixed wx, fixed wy, int type, byte z_mode, byte rot_lock, boolean is_custom)
+static void InitBaseStatObj (fixed wx, fixed wy, short shapenum, byte z_mode, byte rot_lock, boolean is_custom, boolean is_blocking)
 {
         int tilex = (int)(wx >> TILESHIFT);
         int tiley = (int)(wy >> TILESHIFT);
@@ -154,7 +170,7 @@ void SpawnStaticAt (fixed wx, fixed wy, int type, byte z_mode, byte rot_lock, bo
         if (tiley < 0) tiley = 0; else if (tiley >= mapheight) tiley = mapheight - 1;
         at_center = (((wx & 0xffffL) == 0x8000L) && ((wy & 0xffffL) == 0x8000L));
 
-        laststatobj->shapenum = statinfo[type].picnum;
+        laststatobj->shapenum = shapenum;
         laststatobj->tilex = (byte)tilex;
         laststatobj->tiley = (byte)tiley;
         laststatobj->visspot = &spotvis[tilex][tiley];
@@ -166,14 +182,77 @@ void SpawnStaticAt (fixed wx, fixed wy, int type, byte z_mode, byte rot_lock, bo
         laststatobj->custom_pos = (byte)((is_custom || !at_center || rot_lock != 0 || z_mode != 0) ? 1 : 0);
         if (z_mode != 0)
                 laststatobj->custom_pos |= 2;
+        if (is_blocking)
+        {
+                laststatobj->custom_pos |= 4;
+                if (!(laststatobj->custom_pos & 1) && tilemap[tilex][tiley] == 0 &&
+                    tileheight[tilex][tiley].special == CELL_NORMAL)
+                        actorat[tilex][tiley] = (objtype *) 64;
+        }
+        laststatobj->flags = 0;
+}
+
+static void AdjustSpawnCenterForCell (int tilex, int tiley, fixed *pwx, fixed *pwy, boolean *pneed_custom)
+{
+        fixed wx = ((long)tilex << TILESHIFT) + 0x8000L;
+        fixed wy = ((long)tiley << TILESHIFT) + 0x8000L;
+        boolean need_custom = false;
+        if ((unsigned)tilex < (unsigned)mapwidth && (unsigned)tiley < (unsigned)mapheight)
+        {
+                byte sp = tileheight[tilex][tiley].special;
+                if (tilemap[tilex][tiley] != 0 || sp != CELL_NORMAL)
+                        need_custom = true;
+                if (sp == CELL_WALL_NICHE)
+                {
+                        int ndir = (tileheight[tilex][tiley].flags & TH_DIR_MASK) >> 1;
+                        if (ndir == 0)      wy = ((long)tiley << TILESHIFT) + 0x4000L;
+                        else if (ndir == 1) wx = ((long)tilex << TILESHIFT) + 0xC000L;
+                        else if (ndir == 2) wy = ((long)tiley << TILESHIFT) + 0xC000L;
+                        else                wx = ((long)tilex << TILESHIFT) + 0x4000L;
+                }
+                else if (sp == CELL_DIAG45)
+                {
+                        byte df = tilefillet[tilex][tiley];
+                        if (df == FILLET_NW)      { wx = ((long)tilex << TILESHIFT) + 0xB800L; wy = ((long)tiley << TILESHIFT) + 0xB800L; }
+                        else if (df == FILLET_NE) { wx = ((long)tilex << TILESHIFT) + 0x4800L; wy = ((long)tiley << TILESHIFT) + 0xB800L; }
+                        else if (df == FILLET_SW) { wx = ((long)tilex << TILESHIFT) + 0xB800L; wy = ((long)tiley << TILESHIFT) + 0x4800L; }
+                        else if (df == FILLET_SE) { wx = ((long)tilex << TILESHIFT) + 0x4800L; wy = ((long)tiley << TILESHIFT) + 0x4800L; }
+                }
+        }
+        *pwx = wx;
+        *pwy = wy;
+        *pneed_custom = need_custom;
+}
+
+void SpawnCustomStaticAt (fixed wx, fixed wy, int shapenum, byte z_mode, byte rot_lock, boolean is_custom)
+{
+        int max_spr = PMSoundStart - PMSpriteStart;
+        boolean is_block;
+        if (shapenum < 0 || (max_spr > 0 && shapenum >= max_spr))
+                return;
+        is_block = (GetCustomSpriteFlags((short)shapenum) & SPR_ANIM_BLOCK) ? true : false;
+        InitBaseStatObj (wx, wy, (short)shapenum, z_mode, rot_lock, is_custom, is_block);
+        laststatobj++;
+        if (laststatobj == &statobjlist[MAXSTATS])
+                Quit ("Too many static objects!\n");
+}
+
+void SpawnCustomStatic (int tilex, int tiley, int shapenum)
+{
+        fixed wx, wy;
+        boolean need_custom;
+        AdjustSpawnCenterForCell (tilex, tiley, &wx, &wy, &need_custom);
+        SpawnCustomStaticAt (wx, wy, shapenum, 0, 0, need_custom);
+}
+
+void SpawnStaticAt (fixed wx, fixed wy, int type, byte z_mode, byte rot_lock, boolean is_custom)
+{
+        boolean is_block = (statinfo[type].type == block) ? true : false;
+        InitBaseStatObj (wx, wy, statinfo[type].picnum, z_mode, rot_lock, is_custom, is_block);
 
         switch (statinfo[type].type)
         {
         case block:
-                laststatobj->custom_pos |= 4;
-                if (!(laststatobj->custom_pos & 1) && tilemap[tilex][tiley] == 0 &&
-                    tileheight[tilex][tiley].special == CELL_NORMAL)
-                        actorat[tilex][tiley] = (objtype *) 64;          // classic blocking tile
         case dressing:
                 laststatobj->flags = 0;
                 break;
@@ -212,31 +291,9 @@ void SpawnStaticAt (fixed wx, fixed wy, int type, byte z_mode, byte rot_lock, bo
 
 void SpawnStatic (int tilex, int tiley, int type)
 {
-        fixed wx = ((long)tilex << TILESHIFT) + 0x8000L;
-        fixed wy = ((long)tiley << TILESHIFT) + 0x8000L;
-        boolean need_custom = false;
-        if ((unsigned)tilex < (unsigned)mapwidth && (unsigned)tiley < (unsigned)mapheight)
-        {
-                byte sp = tileheight[tilex][tiley].special;
-                if (tilemap[tilex][tiley] != 0 || sp != CELL_NORMAL)
-                        need_custom = true;
-                if (sp == CELL_WALL_NICHE)
-                {
-                        int ndir = (tileheight[tilex][tiley].flags & TH_DIR_MASK) >> 1;
-                        if (ndir == 0)      wy = ((long)tiley << TILESHIFT) + 0x4000L;
-                        else if (ndir == 1) wx = ((long)tilex << TILESHIFT) + 0xC000L;
-                        else if (ndir == 2) wy = ((long)tiley << TILESHIFT) + 0xC000L;
-                        else                wx = ((long)tilex << TILESHIFT) + 0x4000L;
-                }
-                else if (sp == CELL_DIAG45)
-                {
-                        byte df = tilefillet[tilex][tiley];
-                        if (df == FILLET_NW)      { wx = ((long)tilex << TILESHIFT) + 0xB800L; wy = ((long)tiley << TILESHIFT) + 0xB800L; }
-                        else if (df == FILLET_NE) { wx = ((long)tilex << TILESHIFT) + 0x4800L; wy = ((long)tiley << TILESHIFT) + 0xB800L; }
-                        else if (df == FILLET_SW) { wx = ((long)tilex << TILESHIFT) + 0xB800L; wy = ((long)tiley << TILESHIFT) + 0x4800L; }
-                        else if (df == FILLET_SE) { wx = ((long)tilex << TILESHIFT) + 0x4800L; wy = ((long)tiley << TILESHIFT) + 0x4800L; }
-                }
-        }
+        fixed wx, wy;
+        boolean need_custom;
+        AdjustSpawnCenterForCell (tilex, tiley, &wx, &wy, &need_custom);
         SpawnStaticAt (wx, wy, type, 0, 0, need_custom);
 }
 
@@ -340,6 +397,11 @@ word doorposition[MAXDOORS];            // leading edge of door 0=closed
 signed char doorswingdir[MAXDOORS];
 byte dooredge[MAXDOORS];
 byte swing_adj[MAPSIZE][MAPSIZE];
+byte door_unopenable[MAXDOORS];
+byte door_hazard[MAXDOORS];
+byte door_hazard_dmg[MAXDOORS];
+byte door_trap_hold[MAXDOORS];
+byte door_hazard_disarmed[MAXDOORS];
 
 byte            areaconnect[NUMAREAS][NUMAREAS];
 
@@ -405,6 +467,11 @@ void InitDoorList (void)
         memset (doorswingdir,0,sizeof(doorswingdir));
         memset (dooredge,0,sizeof(dooredge));
         memset (swing_adj,0,sizeof(swing_adj));
+        memset (door_unopenable,0,sizeof(door_unopenable));
+        memset (door_hazard,0,sizeof(door_hazard));
+        memset (door_hazard_dmg,0,sizeof(door_hazard_dmg));
+        memset (door_trap_hold,0,sizeof(door_trap_hold));
+        memset (door_hazard_disarmed,0,sizeof(door_hazard_disarmed));
 
         lastdoorobj = &doorobjlist[0];
         doornum = 0;
@@ -514,43 +581,46 @@ void CloseDoor (int door)
         tilex = doorobjlist[door].tilex;
         tiley = doorobjlist[door].tiley;
 
-        if (actorat[tilex][tiley])
-                return;
-
-        if (player->tilex == tilex && player->tiley == tiley)
-                return;
-
-        if (doorobjlist[door].vertical)
+        if (!door_hazard[door])
         {
-                if ( player->tiley == tiley )
+                if (actorat[tilex][tiley])
+                        return;
+
+                if (player->tilex == tilex && player->tiley == tiley)
+                        return;
+
+                if (doorobjlist[door].vertical)
                 {
-                        if ( ((player->x+MINDIST) >>TILESHIFT) == tilex )
+                        if ( player->tiley == tiley )
+                        {
+                                if ( ((player->x+MINDIST) >>TILESHIFT) == tilex )
+                                        return;
+                                if ( ((player->x-MINDIST) >>TILESHIFT) == tilex )
+                                        return;
+                        }
+                        check = actorat[tilex-1][tiley];
+                        if (check && ((check->x+MINDIST) >> TILESHIFT) == tilex )
                                 return;
-                        if ( ((player->x-MINDIST) >>TILESHIFT) == tilex )
+                        check = actorat[tilex+1][tiley];
+                        if (check && ((check->x-MINDIST) >> TILESHIFT) == tilex )
                                 return;
                 }
-                check = actorat[tilex-1][tiley];
-                if (check && ((check->x+MINDIST) >> TILESHIFT) == tilex )
-                        return;
-                check = actorat[tilex+1][tiley];
-                if (check && ((check->x-MINDIST) >> TILESHIFT) == tilex )
-                        return;
-        }
-        else if (!doorobjlist[door].vertical)
-        {
-                if (player->tilex == tilex)
+                else if (!doorobjlist[door].vertical)
                 {
-                        if ( ((player->y+MINDIST) >>TILESHIFT) == tiley )
+                        if (player->tilex == tilex)
+                        {
+                                if ( ((player->y+MINDIST) >>TILESHIFT) == tiley )
+                                        return;
+                                if ( ((player->y-MINDIST) >>TILESHIFT) == tiley )
+                                        return;
+                        }
+                        check = actorat[tilex][tiley-1];
+                        if (check && ((check->y+MINDIST) >> TILESHIFT) == tiley )
                                 return;
-                        if ( ((player->y-MINDIST) >>TILESHIFT) == tiley )
+                        check = actorat[tilex][tiley+1];
+                        if (check && ((check->y-MINDIST) >> TILESHIFT) == tiley )
                                 return;
                 }
-                check = actorat[tilex][tiley-1];
-                if (check && ((check->y+MINDIST) >> TILESHIFT) == tiley )
-                        return;
-                check = actorat[tilex][tiley+1];
-                if (check && ((check->y-MINDIST) >> TILESHIFT) == tiley )
-                        return;
         }
 
 
@@ -566,9 +636,9 @@ void CloseDoor (int door)
 
         doorobjlist[door].action = dr_closing;
 //
-// make the door space solid
+// make the door space solid (unless hazard trap allows passing through)
 //
-        actorat[tilex][tiley] = (objtype *) (door | 0x80);
+        actorat[tilex][tiley] = door_hazard[door] ? 0 : (objtype *) (door | 0x80);
 }
 
 
@@ -586,6 +656,12 @@ void CloseDoor (int door)
 void OperateDoor (int door)
 {
         int     lock;
+
+        if (door_unopenable[door])
+        {
+                SD_PlaySound (NOWAYSND);
+                return;
+        }
 
         lock = doorobjlist[door].lock;
         if (lock >= dr_lock1 && lock <= dr_lock4)
@@ -641,7 +717,7 @@ void DoorOpen (int door)
         int dty = doorobjlist[door].tiley;
         if (tileheight[dtx][dty].special == CELL_DOOR_REVOLVE)
                 doorposition[door] = (word)(doorposition[door] + (tics << 8));
-        if ( (doorobjlist[door].ticcount += (short) tics) >= OPENTICS)
+        if (!door_trap_hold[door] && (doorobjlist[door].ticcount += (short) tics) >= OPENTICS)
                 CloseDoor (door);
 }
 
@@ -755,8 +831,9 @@ void DoorClosing (int door)
         tilex = doorobjlist[door].tilex;
         tiley = doorobjlist[door].tiley;
 
-        if ( ((unsigned)actorat[tilex][tiley] != (door | 0x80))
-        || (player->tilex == tilex && player->tiley == tiley) )
+        if (!door_hazard[door] &&
+            (((unsigned)actorat[tilex][tiley] != (door | 0x80))
+             || (player->tilex == tilex && player->tiley == tiley)))
         {                       // something got inside the door
                 OpenDoor (door);
                 return;
@@ -779,7 +856,7 @@ void DoorClosing (int door)
                 position = 0;
         }
         else
-                position -= tics<<10;
+                position -= door_hazard[door] ? (tics<<11) : (tics<<10);
         if (position <= 0)
         {
         //

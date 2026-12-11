@@ -132,7 +132,7 @@ typedef struct
 #define MAXACTORS               150                             // max number of nazis, etc / map
 #define MAXSTATS                400                             // max number of lamps, bonus, etc
 #define MAXDOORS                64                              // max number of sliding doors
-#define MAXWALLTILES            512                             // max number of wall/floor/door tiles
+#define MAXWALLTILES            1024                            // max number of wall/floor/door tiles
 
 //
 // tile constants
@@ -1035,6 +1035,27 @@ extern word ceil_tex_map[MAPSIZE][MAPSIZE];
 extern word upper_wall_tex[MAXWALLTILES];
 extern byte wall_tex_cat[MAXWALLTILES];
 
+#define MAX_SPR_ANIMS 256
+#define SPR_ANIM_BLOCK     0x01
+#define SPR_ANIM_LIGHT     0x02
+#define SPR_ANIM_PINGPONG  0x04
+
+typedef struct
+{
+        word base_shape;
+        word seq_start;
+        byte nframes;
+        byte tics;
+        byte flags;
+        byte reserved;
+} spr_anim_t;
+
+extern spr_anim_t spr_anims[MAX_SPR_ANIMS];
+extern int spr_anim_cnt;
+short ResolveAnimatedShape (short base_shape, int phase);
+byte  GetCustomSpriteFlags (short shapenum);
+boolean IsAnimatedLampFrame (short shapenum);
+
 // Concave 90-degree corner fillet bitmask (per open room tile)
 #define FILLET_NW        0x01
 #define FILLET_NE        0x02
@@ -1082,9 +1103,30 @@ typedef enum
         CELL_GROIN_VAULT        // cross-intersecting barrel vaults (volta a crociera)
 } specialcell_t;
 
-extern  byte            panel_sprite_map[MAPSIZE][MAPSIZE];
+extern  word            panel_sprite_map[MAPSIZE][MAPSIZE];
+extern  byte            panel_hazard_map[MAPSIZE][MAPSIZE];
+extern  byte            panel_hazard_dmg[MAPSIZE][MAPSIZE];
 extern  byte            any_floor_sprites;
 short   GetStaticSpritePic (int stat_idx);
+short   GetPanelSpritePic (word pid, int phase);
+
+#define PSF_UNOPENABLE      0x01
+#define PSF_HAZARD_DMG      0x02
+#define PSF_TRAP_START_OPEN 0x04
+
+#define MAX_TRAP_SWITCHES 128
+typedef struct
+{
+        byte    tx, ty;
+        byte    tgt_x, tgt_y;
+        byte    mode;
+        byte    dmg;
+} trap_switch_t;
+extern  trap_switch_t   trap_switches[MAX_TRAP_SWITCHES];
+extern  int             trap_switch_cnt;
+extern  byte            trap_switch_map[MAPSIZE][MAPSIZE];
+void    ResetFloorTrapState (void);
+void    CheckPlayerFloorTraps (void);
 
 #define MAX_POINT_LIGHTS 128
 typedef struct
@@ -1136,6 +1178,8 @@ extern  ext_sprite_t    ext_sprites[MAX_EXT_SPRITES];
 extern  int             ext_sprite_cnt;
 
 void    SpawnStaticAt (fixed wx, fixed wy, int type, byte z_mode, byte rot_lock, boolean is_custom);
+void    SpawnCustomStaticAt (fixed wx, fixed wy, int shapenum, byte z_mode, byte rot_lock, boolean is_custom);
+void    SpawnCustomStatic (int tilex, int tiley, int shapenum);
 void    SpawnExtSprites (void);
 short   GetSpriteSupportZ (fixed wx, fixed wy, byte z_mode, boolean is_ceil_lamp);
 boolean IsPointLightVisible2D (int ltx, int lty, long lx64, long ly64, long px64, long py64);
@@ -1170,6 +1214,7 @@ typedef struct
 extern  tileheight_t    tileheight[MAPSIZE][MAPSIZE];
 extern  byte            vault_slate_map[MAPSIZE][MAPSIZE];
 extern  byte            tilefillet[MAPSIZE][MAPSIZE];
+extern  byte            corr_side_tex[MAPSIZE][MAPSIZE];
 extern  byte            plat_fillet[MAPSIZE][MAPSIZE];
 extern  byte            plat_bevel[MAPSIZE][MAPSIZE];
 extern  boolean         area_has_lamp[NUMAREAS];
@@ -1233,6 +1278,11 @@ extern  doorobj_t *lastdoorobj;
 extern  signed char     doorswingdir[MAXDOORS];
 extern  byte            dooredge[MAXDOORS];
 extern  byte            swing_adj[MAPSIZE][MAPSIZE];
+extern  byte            door_unopenable[MAXDOORS];
+extern  byte            door_hazard[MAXDOORS];
+extern  byte            door_hazard_dmg[MAXDOORS];
+extern  byte            door_trap_hold[MAXDOORS];
+extern  byte            door_hazard_disarmed[MAXDOORS];
 #define MAXTRAPDOORS    64
 typedef enum { td_closed = 0, td_opening, td_open, td_closing } tdaction_t;
 typedef struct
@@ -1506,6 +1556,7 @@ void SpawnDoor (int tilex, int tiley, boolean vertical, int lock);
 void MoveDoors (void);
 void MovePWalls (void);
 void OpenDoor (int door);
+void CloseDoor (int door);
 void PlaceItemType (int itemtype, int tilex, int tiley);
 void PushWall (int checkx, int checky, int dir);
 void OperateDoor (int door);

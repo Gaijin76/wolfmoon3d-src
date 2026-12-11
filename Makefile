@@ -23,6 +23,8 @@ WOLF3D.EXE: $(OBJS)
 WL_DRAW.OBJ: WL_DRAW.CPP wl_def.h
 	$(CXX) WL_DRAW.CPP $(DRAW_CXXFLAGS) -fo=WL_DRAW.OBJ
 
+$(OBJS): wl_def.h
+
 .ASM.OBJ:
 	$(ASM) $[@ $(ASMFLAGS) -fo=$@
 
