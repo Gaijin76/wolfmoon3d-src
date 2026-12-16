@@ -1143,6 +1143,63 @@ static byte half_bright_lut[256];
 static byte ident_lut[256];
 static boolean wall_shade_built = false;
 static double col_ray_kx = 1.0, col_ray_ky = 0.0;
+static double ray_cos_lut[FINEANGLES];
+static double ray_sin_lut[FINEANGLES];
+static double ray_inv_cosp_lut[MAXVIEWWIDTH];
+static boolean ray_angle_luts_built = false;
+static int ray_cosp_vw = -1;
+static int ray_cosp_sc = -1;
+
+static long FastRoundDouble(double v)
+{
+   return (v >= 0.0) ? (long)(v + 0.5) : -(long)(-v + 0.5);
+}
+
+static int FastFloorDouble(double v)
+{
+   int i = (int)v;
+   return ((double)i > v) ? (i - 1) : i;
+}
+
+static void BuildRayAngleLUTs(void)
+{
+   int i;
+   if (!ray_angle_luts_built)
+   {
+      double step = 6.28318530717958647692 / (double)FINEANGLES;
+      for (i = 0; i < FINEANGLES; i++)
+      {
+         double a = (double)i * step;
+         ray_cos_lut[i] = cos(a);
+         ray_sin_lut[i] = sin(a);
+      }
+      ray_angle_luts_built = true;
+   }
+   if (ray_cosp_vw != viewwidth || ray_cosp_sc != scale)
+   {
+      double pstep = 6.28318530717958647692 / (double)FINEANGLES;
+      for (i = 0; i < viewwidth && i < MAXVIEWWIDTH; i++)
+      {
+         double cp = cos((double)pixelangle[i] * pstep);
+         if (cp < 0.05 && cp > -0.05)
+            cp = (cp >= 0.0) ? 0.05 : -0.05;
+         ray_inv_cosp_lut[i] = 1.0 / cp;
+      }
+      ray_cosp_vw = viewwidth;
+      ray_cosp_sc = scale;
+   }
+}
+
+static boolean tf_cache_valid = false;
+static int tf_cache_notex = -1;
+static int tf_cache_fmode = -1;
+static boolean tf_cache_hceil = false;
+static byte *tf_cache_pages = NULL;
+
+void Draw_InvalidateLevelCache(void)
+{
+   tf_cache_valid = false;
+}
 
 #ifdef USE_ASM
 #if AREATILE != 107 || NUMAREAS != 37
@@ -1716,10 +1773,10 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
       {
          double dist64 = ((double)heightnumerator * 0.25) / (double)wallh;
          double back_d = (dist64 > 3.0) ? (dist64 - 2.0) : (dist64 * 0.5);
-         los_x64 = (viewx >> 10) + (long)floor(back_d * col_ray_kx + 0.5);
-         los_y64 = (viewy >> 10) + (long)floor(back_d * col_ray_ky + 0.5);
-         w_x64 = (viewx >> 10) + (long)floor(dist64 * col_ray_kx + 0.5);
-         w_y64 = (viewy >> 10) + (long)floor(dist64 * col_ray_ky + 0.5);
+         los_x64 = (viewx >> 10) + FastRoundDouble(back_d * col_ray_kx);
+         los_y64 = (viewy >> 10) + FastRoundDouble(back_d * col_ray_ky);
+         w_x64 = (viewx >> 10) + FastRoundDouble(dist64 * col_ray_kx);
+         w_y64 = (viewy >> 10) + FastRoundDouble(dist64 * col_ray_ky);
          reach_tx = (int)(los_x64 >> 6);
          reach_ty = (int)(los_y64 >> 6);
          if((unsigned)reach_tx < (unsigned)mapwidth && (unsigned)reach_ty < (unsigned)mapheight &&
@@ -1734,8 +1791,8 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
                int ntx, nty;
                try_d -= 3.0;
                if(try_d < 1.0) try_d = 1.0;
-               los_x64 = (viewx >> 10) + (long)floor(try_d * col_ray_kx + 0.5);
-               los_y64 = (viewy >> 10) + (long)floor(try_d * col_ray_ky + 0.5);
+               los_x64 = (viewx >> 10) + FastRoundDouble(try_d * col_ray_kx);
+               los_y64 = (viewy >> 10) + FastRoundDouble(try_d * col_ray_ky);
                ntx = (int)(los_x64 >> 6);
                nty = (int)(los_y64 >> 6);
                if((unsigned)ntx >= (unsigned)mapwidth || (unsigned)nty >= (unsigned)mapheight)
@@ -3197,7 +3254,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
       }
    }
 
-   shift = (dist0 > 393216L) ? 2 : ((dist0 > 196608L) ? 3 : 4);
+   shift = (dist0 > 262144L) ? 2 : ((dist0 > 65536L) ? 3 : 4);
    steps = 1 << shift;
    step_rx = (dx * 64L) >> shift;
    step_ry = (dy * 64L) >> shift;
@@ -4340,7 +4397,7 @@ static void DrawElbowVault(int tx, int ty, long x0, long y0, long x1, long y1)
    if(ddist <= 0)
       return;
 
-   shift = (dist0 > 393216L) ? 2 : ((dist0 > 196608L) ? 3 : 4);
+   shift = (dist0 > 262144L) ? 2 : ((dist0 > 65536L) ? 3 : 4);
    steps = 1 << shift;
    step_wx = dx / steps;
    step_wy = dy / steps;
@@ -8372,7 +8429,7 @@ static boolean NicheLateralBackHit(int nx, int ny, boolean is_vert_entry,
    dmax = (double)max_c;
    if(hit_f < dmin - 2.5 || hit_f > dmax + 2.5)
       return false;
-   hit_c = (long)floor(hit_f + 0.5);
+   hit_c = FastRoundDouble(hit_f);
    if(hit_c < min_c)
    {
       if(par_step == 1 && min_c - hit_c <= 2) hit_c = min_c;
@@ -12336,6 +12393,16 @@ static void DrawTexturedFloor(void)
         static byte *tile_ceil_ptrs[maparea];
         static byte tile_floor_avg[maparea];
         static byte tile_ceil_avg[maparea];
+        static short float_cell_idx[512];
+        static short float_cell_topz[512];
+        static short float_cell_botz[512];
+        static word  float_cell_pic[512];
+        static int   cached_float_cnt = 0;
+        static short fspr_hang_z[64];
+        static int   fspr_hang_cnt = 0;
+        static short fspr_ground_z[64];
+        static int   fspr_ground_cnt = 0;
+        int float_cnt;
         long base_x_off_fp;
         boolean any_sky = false;
         byte plane_dbg_col = 0;
@@ -12366,67 +12433,103 @@ static void DrawTexturedFloor(void)
                 area_avg[a] = (opt_notex && ft >= 0 && ft < MAXWALLTILES * 2) ? tex_avg_color[ft] : 0;
                 area_dark[a] = opt_room_light && !area_has_lamp[a];
         }
-        for (a = 0; a < maparea; a++)
-        {
-                word fp = tile_floor_pic[a];
-                word cp = tile_ceil_pic[a];
-                tile_floor_ptrs[a] = Pages + (fp << 12);
-                tile_ceil_ptrs[a] = Pages + (cp << 12);
-                if (opt_notex)
-                {
-                        tile_floor_avg[a] = (fp < MAXWALLTILES * 2) ? tex_avg_color[fp] : 0;
-                        tile_ceil_avg[a] = (cp < MAXWALLTILES * 2) ? tex_avg_color[cp] : 0;
-                }
-        }
 
-        static short float_cell_idx[512];
-        static short float_cell_topz[512];
-        static short float_cell_botz[512];
-        static word  float_cell_pic[512];
-        int float_cnt = 0;
+        if (!tf_cache_valid || tf_cache_notex != opt_notex || tf_cache_fmode != opt_floor_mode ||
+            tf_cache_hceil != opt_high_ceil || tf_cache_pages != Pages)
         {
                 int fx, fy;
-                for (fy = 0; fy < mapheight && float_cnt < 512; fy++)
+                for (a = 0; a < maparea; a++)
                 {
-                        for (fx = 0; fx < mapwidth && float_cnt < 512; fx++)
+                        word fp = tile_floor_pic[a];
+                        word cp = tile_ceil_pic[a];
+                        tile_floor_ptrs[a] = Pages + (fp << 12);
+                        tile_ceil_ptrs[a] = Pages + (cp << 12);
+                        if (opt_notex)
+                        {
+                                tile_floor_avg[a] = (fp < MAXWALLTILES * 2) ? tex_avg_color[fp] : 0;
+                                tile_ceil_avg[a] = (cp < MAXWALLTILES * 2) ? tex_avg_color[cp] : 0;
+                        }
+                }
+                cached_float_cnt = 0;
+                fspr_hang_cnt = 0;
+                fspr_ground_cnt = 0;
+                for (fy = 0; fy < mapheight; fy++)
+                {
+                        for (fx = 0; fx < mapwidth; fx++)
                         {
                                 byte fsp = tileheight[fx][fy].special;
-                                word faw = tileheight[fx][fy].archtex;
-                                boolean is_hang_f = ((tileheight[fx][fy].flags2 & TH2_HANGING) != 0);
-                                boolean is_short_custom = (!is_hang_f && fsp != CELL_BRIDGE && fsp != CELL_TRAPDOOR &&
-                                                           fsp != CELL_PANEL && fsp != CELL_FLOOR_SPRITE &&
-                                                           !(fsp == CELL_QUARTERBOX && (tilefillet[fx][fy] & 0x60)) &&
-                                                           IsOpenSpecialCell(fsp) &&
-                                                           (faw > 0 || (tileheight[fx][fy].sp_topz > tileheight[fx][fy].floorz &&
-                                                                        tileheight[fx][fy].sp_topz < tileheight[fx][fy].ceilz)));
-                                boolean is_float_cell = (fsp == CELL_BRIDGE || fsp == CELL_TRAPDOOR) ||
-                                                        (fsp == CELL_QUARTERBOX && (tilefillet[fx][fy] & 0x60) && !is_hang_f) ||
-                                                        (is_hang_f && IsOpenSpecialCell(fsp)) ||
-                                                        is_short_custom;
-                                if (tilemap[fx][fy] == 0 && is_float_cell &&
-                                    !(fsp == CELL_PANEL && panel_sprite_map[fx][fy] > 0) &&
-                                    (faw > 0 || is_hang_f || is_short_custom || fsp == CELL_BRIDGE || fsp == CELL_TRAPDOOR))
+                                if (cached_float_cnt < 512)
                                 {
-                                        short ftop = opt_high_ceil ? (is_hang_f ? tileheight[fx][fy].ceilz : tileheight[fx][fy].sp_topz) : TILE_UNIT_HEIGHT;
-                                        short fbot = is_hang_f ? (opt_high_ceil ? tileheight[fx][fy].sp_topz : TILE_UNIT_HEIGHT)
-                                                               : ((fsp == CELL_BRIDGE || fsp == CELL_TRAPDOOR) ? (short)(ftop - 8)
-                                                               : (is_short_custom ? tileheight[fx][fy].floorz
-                                                               : (short)(ftop - (TILE_UNIT_HEIGHT / 2))));
-                                        if (fbot < tileheight[fx][fy].floorz)
-                                                fbot = tileheight[fx][fy].floorz;
-                                        if (ftop > fbot)
+                                        word faw = tileheight[fx][fy].archtex;
+                                        boolean is_hang_f = ((tileheight[fx][fy].flags2 & TH2_HANGING) != 0);
+                                        boolean is_short_custom = (!is_hang_f && fsp != CELL_BRIDGE && fsp != CELL_TRAPDOOR &&
+                                                                   fsp != CELL_PANEL && fsp != CELL_FLOOR_SPRITE &&
+                                                                   !(fsp == CELL_QUARTERBOX && (tilefillet[fx][fy] & 0x60)) &&
+                                                                   IsOpenSpecialCell(fsp) &&
+                                                                   (faw > 0 || (tileheight[fx][fy].sp_topz > tileheight[fx][fy].floorz &&
+                                                                                tileheight[fx][fy].sp_topz < tileheight[fx][fy].ceilz)));
+                                        boolean is_float_cell = (fsp == CELL_BRIDGE || fsp == CELL_TRAPDOOR) ||
+                                                                (fsp == CELL_QUARTERBOX && (tilefillet[fx][fy] & 0x60) && !is_hang_f) ||
+                                                                (is_hang_f && IsOpenSpecialCell(fsp)) ||
+                                                                is_short_custom;
+                                        if (tilemap[fx][fy] == 0 && is_float_cell &&
+                                            !(fsp == CELL_PANEL && panel_sprite_map[fx][fy] > 0) &&
+                                            (faw > 0 || is_hang_f || is_short_custom || fsp == CELL_BRIDGE || fsp == CELL_TRAPDOOR))
                                         {
-                                                float_cell_idx[float_cnt] = (short)((fy << mapshift) + fx);
-                                                float_cell_topz[float_cnt] = ftop;
-                                                float_cell_botz[float_cnt] = fbot;
-                                                float_cell_pic[float_cnt] = (faw > 0) ? (word)horizwall[PlainWallTile(faw)]
-                                                                                      : (word)PickArchTextureHoriz(fx, fy);
-                                                float_cnt++;
+                                                short ftop = opt_high_ceil ? (is_hang_f ? tileheight[fx][fy].ceilz : tileheight[fx][fy].sp_topz) : TILE_UNIT_HEIGHT;
+                                                short fbot = is_hang_f ? (opt_high_ceil ? tileheight[fx][fy].sp_topz : TILE_UNIT_HEIGHT)
+                                                                       : ((fsp == CELL_BRIDGE || fsp == CELL_TRAPDOOR) ? (short)(ftop - 8)
+                                                                       : (is_short_custom ? tileheight[fx][fy].floorz
+                                                                       : (short)(ftop - (TILE_UNIT_HEIGHT / 2))));
+                                                if (fbot < tileheight[fx][fy].floorz)
+                                                        fbot = tileheight[fx][fy].floorz;
+                                                if (ftop > fbot)
+                                                {
+                                                        float_cell_idx[cached_float_cnt] = (short)((fy << mapshift) + fx);
+                                                        float_cell_topz[cached_float_cnt] = ftop;
+                                                        float_cell_botz[cached_float_cnt] = fbot;
+                                                        float_cell_pic[cached_float_cnt] = (faw > 0) ? (word)horizwall[PlainWallTile(faw)]
+                                                                                                     : (word)PickArchTextureHoriz(fx, fy);
+                                                        cached_float_cnt++;
+                                                }
+                                        }
+                                }
+                                if (any_floor_sprites && fsp == CELL_FLOOR_SPRITE &&
+                                    panel_sprite_map[fx][fy] > 0 &&
+                                    !(tileheight[fx][fy].flags2 & TH2_FSPR_THICK))
+                                {
+                                        if (tileheight[fx][fy].flags2 & TH2_HANGING)
+                                        {
+                                                short cz = tileheight[fx][fy].ceilz;
+                                                if (tileheight[fx][fy].sp_topz == cz && fspr_hang_cnt < 64)
+                                                {
+                                                        int k;
+                                                        boolean dup = false;
+                                                        for (k = 0; k < fspr_hang_cnt; k++) if (fspr_hang_z[k] == cz) { dup = true; break; }
+                                                        if (!dup) fspr_hang_z[fspr_hang_cnt++] = cz;
+                                                }
+                                        }
+                                        else
+                                        {
+                                                short fz = tileheight[fx][fy].floorz;
+                                                if (tileheight[fx][fy].sp_topz == fz && fspr_ground_cnt < 64)
+                                                {
+                                                        int k;
+                                                        boolean dup = false;
+                                                        for (k = 0; k < fspr_ground_cnt; k++) if (fspr_ground_z[k] == fz) { dup = true; break; }
+                                                        if (!dup) fspr_ground_z[fspr_ground_cnt++] = fz;
+                                                }
                                         }
                                 }
                         }
                 }
+                tf_cache_valid = true;
+                tf_cache_notex = opt_notex;
+                tf_cache_fmode = opt_floor_mode;
+                tf_cache_hceil = opt_high_ceil;
+                tf_cache_pages = Pages;
         }
+        float_cnt = cached_float_cnt;
 
         base_x_off_fp = ((long)(-half_w) * 65536L) + 0x8000L;
         {
@@ -12569,43 +12672,30 @@ static void DrawTexturedFloor(void)
                         }
                 }
         }
-        if (any_floor_sprites && !opt_notex)
+        if (!opt_notex)
         {
-                int fsx, fsy;
-                for (fsy = 0; fsy < mapheight; fsy++)
+                int k, ci, fi;
+                if (ceil_end_y >= 0 && frame_ceil_cnt > 0)
                 {
-                        for (fsx = 0; fsx < mapwidth; fsx++)
+                        for (k = 0; k < fspr_hang_cnt; k++)
                         {
-                                if (tileheight[fsx][fsy].special == CELL_FLOOR_SPRITE &&
-                                    panel_sprite_map[fsx][fsy] > 0 &&
-                                    !(tileheight[fsx][fsy].flags2 & TH2_FSPR_THICK))
+                                short cz = fspr_hang_z[k];
+                                for (ci = 0; ci < frame_ceil_cnt && ci < 64; ci++)
                                 {
-                                        if (tileheight[fsx][fsy].flags2 & TH2_HANGING)
-                                        {
-                                                short cz = tileheight[fsx][fsy].ceilz;
-                                                if (ceil_end_y >= 0 && frame_ceil_cnt > 0 && tileheight[fsx][fsy].sp_topz == cz)
-                                                {
-                                                        int ci;
-                                                        for (ci = 0; ci < frame_ceil_cnt && ci < 64; ci++)
-                                                        {
-                                                                if (frame_ceil_z[ci] == cz)
-                                                                        layer_has_cspr[ci] = 1;
-                                                        }
-                                                }
-                                        }
-                                        else
-                                        {
-                                                short fz = tileheight[fsx][fsy].floorz;
-                                                if (floor_beg_y < viewheight && frame_floor_cnt > 0 && tileheight[fsx][fsy].sp_topz == fz)
-                                                {
-                                                        int fi;
-                                                        for (fi = 0; fi < frame_floor_cnt && fi < 64; fi++)
-                                                        {
-                                                                if (frame_floor_z[fi] == fz)
-                                                                        layer_has_fspr[fi] = 1;
-                                                        }
-                                                }
-                                        }
+                                        if (frame_ceil_z[ci] == cz)
+                                                layer_has_cspr[ci] = 1;
+                                }
+                        }
+                }
+                if (floor_beg_y < viewheight && frame_floor_cnt > 0)
+                {
+                        for (k = 0; k < fspr_ground_cnt; k++)
+                        {
+                                short fz = fspr_ground_z[k];
+                                for (fi = 0; fi < frame_floor_cnt && fi < 64; fi++)
+                                {
+                                        if (frame_floor_z[fi] == fz)
+                                                layer_has_fspr[fi] = 1;
                                 }
                         }
                 }
@@ -13548,8 +13638,8 @@ static void DrawLockedRotShape (fixed wx, fixed wy, short wz, int shapenum, byte
         if (denom < 0.5)
                 return;
 
-        sx_min = (int)floor(sx0 + 0.5);
-        sx_max = (int)floor(sx1 - 0.5);
+        sx_min = (int)FastRoundDouble(sx0);
+        sx_max = (int)FastFloorDouble(sx1 - 0.5);
         if (sx_min < 0) sx_min = 0;
         if (sx_max >= viewwidth) sx_max = viewwidth - 1;
 
@@ -13568,7 +13658,7 @@ static void DrawLockedRotShape (fixed wx, fixed wy, short wz, int shapenum, byte
                 if (t < 0.0) t = 0.0; else if (t > 1.0) t = 1.0;
                 inv_z = inv_z0 + t * (inv_z1 - inv_z0);
                 if (inv_z <= 0.0) continue;
-                u_tex = (int)floor((u_z0 + t * (u_z1 - u_z0)) / inv_z);
+                u_tex = FastFloorDouble((u_z0 + t * (u_z1 - u_z0)) / inv_z);
                 if (u_tex < (int)shape->leftpix || u_tex > (int)shape->rightpix)
                         continue;
                 col_nx = 1.0 / inv_z;
@@ -13617,8 +13707,8 @@ static void DrawLockedRotShape (fixed wx, fixed wy, short wz, int shapenum, byte
                         shade = (byte)(32 - shade);
                         if (point_light_cnt > 0)
                         {
-                                long cx64 = (long)floor((wx_z0 + t * (wx_z1 - wx_z0)) / inv_z + 0.5);
-                                long cy64 = (long)floor((wy_z0 + t * (wy_z1 - wy_z0)) / inv_z + 0.5);
+                                long cx64 = FastRoundDouble((wx_z0 + t * (wx_z1 - wx_z0)) / inv_z);
+                                long cy64 = FastRoundDouble((wy_z0 + t * (wy_z1 - wy_z0)) / inv_z);
                                 int boost = EvalPointLightBoost(cx64, cy64, (long)(wz + 32),
                                                                 (int)(cx64 >> 6), (int)(cy64 >> 6));
                                 if (boost > 0)
@@ -14738,6 +14828,9 @@ void AsmRefresh()
     panel_spr_cnt = 0;
     BuildFrameShadows();
 
+    if (point_light_cnt > 0)
+        BuildRayAngleLUTs();
+
     for(pixx=0;pixx<viewwidth;pixx++)
     {
         short angl=midangle+pixelangle[pixx];
@@ -14745,15 +14838,14 @@ void AsmRefresh()
         int ray_tx = focaltx, ray_ty = focalty;
         boolean niche_open_v, niche_lat_v, niche_open_h, niche_lat_h;
 
+        while (angl < 0) angl += FINEANGLES;
+        while (angl >= FINEANGLES) angl -= FINEANGLES;
+
         if (point_light_cnt > 0)
         {
-            double a_rad = (double)angl * (6.28318530717958647692 / FINEANGLES);
-            double p_rad = (double)pixelangle[pixx] * (6.28318530717958647692 / FINEANGLES);
-            double cos_p = cos(p_rad);
-            if (cos_p < 0.05 && cos_p > -0.05)
-                cos_p = (cos_p >= 0.0) ? 0.05 : -0.05;
-            col_ray_kx = cos(a_rad) / cos_p;
-            col_ray_ky = -sin(a_rad) / cos_p;
+            double inv_cp = ray_inv_cosp_lut[pixx];
+            col_ray_kx = ray_cos_lut[angl] * inv_cp;
+            col_ray_ky = -ray_sin_lut[angl] * inv_cp;
         }
 
         col_uncov_top = 0;
@@ -14801,8 +14893,6 @@ void AsmRefresh()
         col_topdoor_y[pixx] = 0;
         col_botdoor_wh[pixx] = 0;
         col_botdoor_y[pixx] = viewheight;
-        if(angl<0) angl+=FINEANGLES;
-        if(angl>=3600) angl-=FINEANGLES;
         if(angl<900)
         {
             xtilestep=1;
@@ -16433,7 +16523,8 @@ void    ThreeDRefresh (void)
                 }
                 else
                 {
-                        VGAClearScreen ();
+                        if (!opt_floors)
+                                VGAClearScreen ();
 
                         WallRefresh ();
                         Automap_UpdateExplored ();

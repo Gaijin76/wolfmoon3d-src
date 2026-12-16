@@ -1511,6 +1511,135 @@ static boolean IsToroidalArmOk (int x, int y, int dx, int dy, int side_dx, int s
         return IsWallSolidForHeight(x2 + side_dx, y2 + side_dy);
 }
 
+static void RegisterCompiledPointLight (int ref_tx, int ref_ty, long lx, long ly, byte eff_anc, short wz)
+{
+        pointlight_t *pl;
+        int ow_l = 0, ow_r = 0, oh_u = 0, oh_d = 0, k, dx, dy;
+        long x64 = lx >> 10;
+        long y64 = ly >> 10;
+
+        if (point_light_cnt >= MAX_POINT_LIGHTS)
+                return;
+        if ((unsigned)ref_tx >= (unsigned)mapwidth || (unsigned)ref_ty >= (unsigned)mapheight)
+                return;
+
+        for (k = 0; k < point_light_cnt; k++)
+        {
+                long adx = point_lights[k].x64 - x64;
+                long ady = point_lights[k].y64 - y64;
+                if (adx < 0) adx = -adx;
+                if (ady < 0) ady = -ady;
+                if (adx <= 24L && ady <= 24L)
+                        return;
+        }
+
+        pl = &point_lights[point_light_cnt++];
+        pl->wx = lx;
+        pl->wy = ly;
+        pl->x64 = x64;
+        pl->y64 = y64;
+        pl->wz = wz;
+        pl->tx = (byte)ref_tx;
+        pl->ty = (byte)ref_ty;
+        pl->anchor = eff_anc;
+
+        for (k = 1; k <= 5 && ref_tx - k >= 0 && (tilemap[ref_tx - k][ref_ty] == 0 || (tilemap[ref_tx - k][ref_ty] & 0x80)); k++) ow_l++;
+        for (k = 1; k <= 5 && ref_tx + k < mapwidth && (tilemap[ref_tx + k][ref_ty] == 0 || (tilemap[ref_tx + k][ref_ty] & 0x80)); k++) ow_r++;
+        for (k = 1; k <= 5 && ref_ty - k >= 0 && (tilemap[ref_tx][ref_ty - k] == 0 || (tilemap[ref_tx][ref_ty - k] & 0x80)); k++) oh_u++;
+        for (k = 1; k <= 5 && ref_ty + k < mapheight && (tilemap[ref_tx][ref_ty + k] == 0 || (tilemap[ref_tx][ref_ty + k] & 0x80)); k++) oh_d++;
+        pl->is_enclosed = ((1 + ow_l + ow_r) <= 3 || (1 + oh_u + oh_d) <= 3) ? 1 : 0;
+        memset(pl->reach, 0, sizeof(pl->reach));
+
+        for (dy = -2; dy <= 2; dy++)
+        {
+                for (dx = -2; dx <= 2; dx++)
+                {
+                        int nx = ref_tx + dx, ny = ref_ty + dy;
+                        long tx0, tx1, ty0, ty1, px, py;
+                        long dx_min, dy_min;
+                        boolean reach_ok = false;
+                        if (nx < 0 || nx >= mapwidth || ny < 0 || ny >= mapheight)
+                                continue;
+                        dx_min = (pl->x64 < ((long)nx << 6)) ? (((long)nx << 6) - pl->x64)
+                                 : ((pl->x64 > ((long)(nx + 1) << 6) - 1L) ? (pl->x64 - ((long)(nx + 1) << 6) + 1L) : 0L);
+                        dy_min = (pl->y64 < ((long)ny << 6)) ? (((long)ny << 6) - pl->y64)
+                                 : ((pl->y64 > ((long)(ny + 1) << 6) - 1L) ? (pl->y64 - ((long)(ny + 1) << 6) + 1L) : 0L);
+                        if (dx_min * dx_min + dy_min * dy_min > 9216L)
+                                continue;
+                        tx0 = ((long)nx << 6) + 2L;
+                        tx1 = ((long)(nx + 1) << 6) - 2L;
+                        ty0 = ((long)ny << 6) + 2L;
+                        ty1 = ((long)(ny + 1) << 6) - 2L;
+                        if (tileheight[nx][ny].special == CELL_WALL_NICHE)
+                        {
+                                int nd = (tileheight[nx][ny].flags & TH_DIR_MASK) >> 1;
+                                px = ((long)nx << 6) + ((nd == 1) ? 48L : ((nd == 3) ? 16L : 32L));
+                                py = ((long)ny << 6) + ((nd == 2) ? 48L : ((nd == 0) ? 16L : 32L));
+                                reach_ok = IsPointLightVisible2D(ref_tx, ref_ty, pl->x64, pl->y64, px, py);
+                        }
+                        else
+                        {
+                                px = (pl->x64 < tx0) ? tx0 : ((pl->x64 > tx1) ? tx1 : pl->x64);
+                                py = (pl->y64 < ty0) ? ty0 : ((pl->y64 > ty1) ? ty1 : pl->y64);
+                                if (nx == ref_tx && ny == ref_ty)
+                                        reach_ok = true;
+                                else
+                                {
+                                        long cx64 = ((long)nx << 6) + 32L;
+                                        long cy64 = ((long)ny << 6) + 32L;
+                                        reach_ok = IsPointLightVisible2D(ref_tx, ref_ty, pl->x64, pl->y64, px, py) ||
+                                                   IsPointLightVisible2D(ref_tx, ref_ty, pl->x64, pl->y64, cx64, cy64);
+                                }
+                        }
+                        if (reach_ok)
+                        {
+                                boolean clear_rect = true;
+                                int xlo = (ref_tx < nx) ? ref_tx : nx;
+                                int xhi = (ref_tx > nx) ? ref_tx : nx;
+                                int ylo = (ref_ty < ny) ? ref_ty : ny;
+                                int yhi = (ref_ty > ny) ? ref_ty : ny;
+                                int rx, ry;
+                                for (ry = ylo; ry <= yhi && clear_rect; ry++)
+                                {
+                                        for (rx = xlo; rx <= xhi; rx++)
+                                        {
+                                                byte rtm = tilemap[rx][ry];
+                                                if (rtm != 0 && !(rtm & 0x80))
+                                                {
+                                                        clear_rect = false;
+                                                        break;
+                                                }
+                                        }
+                                }
+                                {
+                                        byte rval = clear_rect ? 1 : 2;
+                                        byte cnt = tile_light_cnt[nx][ny];
+                                        byte lidx = (byte)(point_light_cnt - 1);
+                                        pl->reach[dy + 2][dx + 2] = rval;
+                                        light_tile_mask[nx][ny] = 1;
+                                        if (rval == 2 &&
+                                            (nx != (int)pl->tx || ny != (int)pl->ty ||
+                                             tileheight[nx][ny].special == CELL_WALL_NICHE ||
+                                             tileheight[nx][ny].special == CELL_DIAG45))
+                                        {
+                                                tile_light_rval2[nx][ny] = 1;
+                                        }
+                                        if (cnt < MAX_TILE_LIGHTS)
+                                        {
+                                                tile_light_ids[nx][ny][cnt] = lidx;
+                                                tile_light_cnt[nx][ny] = (byte)(cnt + 1);
+                                        }
+                                        else
+                                        {
+                                                tile_light_cnt[nx][ny] = 255;
+                                                tile_light_rval2[nx][ny] = 1;
+                                        }
+                                }
+                        }
+                }
+        }
+}
+
 void InitTileHeights (void)
 {
         int x, y;
@@ -1525,6 +1654,8 @@ void InitTileHeights (void)
                 byte special;
         } niche_groups[128];
         int num_niche_groups = 0;
+
+        Draw_InvalidateLevelCache ();
 
         {
                 boolean any_lamp = false;
@@ -4363,6 +4494,36 @@ void InitTileHeights (void)
                 }
         }
 
+        // Also add point lights for lamp/chandelier statics that didn't already get an explicit ext_light
+        for (stat = &statobjlist[0]; stat < laststatobj && point_light_cnt < MAX_POINT_LIGHTS; stat++)
+        {
+                boolean is_chand = (stat->shapenum == SPR_STAT_4);
+                boolean is_lamp = is_chand ||
+                                  stat->shapenum == SPR_STAT_3 ||
+                                  stat->shapenum == SPR_STAT_14 ||
+                                  stat->shapenum == SPR_STAT_2 ||
+                                  (GetCustomSpriteFlags(stat->shapenum) & SPR_ANIM_LIGHT)
+#ifdef SPEAR
+                                  || stat->shapenum == SPR_STAT_40
+#endif
+                                  ;
+                if (!is_lamp || stat->shapenum < 0)
+                        continue;
+                if ((unsigned)stat->tilex < (unsigned)mapwidth && (unsigned)stat->tiley < (unsigned)mapheight)
+                {
+                        long lx = stat->wx ? stat->wx : (((long)stat->tilex << TILESHIFT) + 32768L);
+                        long ly = stat->wy ? stat->wy : (((long)stat->tiley << TILESHIFT) + 32768L);
+                        short fz = GetPointTileFloorZ(stat->tilex, stat->tiley, lx, ly);
+                        short cz = GetPointTileCeilZ(stat->tilex, stat->tiley, lx, ly);
+                        short wz = is_chand
+                                 ? ((fz + 96 <= cz - 4) ? (short)(fz + 96) : (short)(cz - 8))
+                                 : (short)(fz + 40);
+                        if (wz < fz + 2) wz = (short)(fz + 2);
+                        if (wz > cz - 2) wz = (short)(cz - 2);
+                        RegisterCompiledPointLight(stat->tilex, stat->tiley, lx, ly, 0, wz);
+                }
+        }
+
         // Apply WMX2 door-attached teleporters (v5) before registering bidirectional returns
         {
                 int dt;
@@ -5543,11 +5704,22 @@ void SpawnExtSprites (void)
                 if (oid >= 23 && oid <= 74 && laststatobj < &statobjlist[MAXSTATS])
                 {
                         SpawnStaticAt(wx, wy, oid - 23, es->z_mode, es->rot_lock, true);
-                        if (oid == 25 || oid == 26 || oid == 37)
+                        if (oid == 25 || oid == 26 || oid == 27 || oid == 37)
                         {
                                 word at = MAPSPOT(es->tx, es->ty, 0);
                                 if (at >= AREATILE && at < AREATILE + NUMAREAS)
                                         area_has_lamp[at - AREATILE] = true;
+                                if ((unsigned)es->tx < (unsigned)mapwidth && (unsigned)es->ty < (unsigned)mapheight)
+                                {
+                                        short fz = GetPointTileFloorZ(es->tx, es->ty, wx, wy);
+                                        short cz = GetPointTileCeilZ(es->tx, es->ty, wx, wy);
+                                        short wz = (oid == 27)
+                                                 ? ((fz + 96 <= cz - 4) ? (short)(fz + 96) : (short)(cz - 8))
+                                                 : (short)(fz + 40);
+                                        if (wz < fz + 2) wz = (short)(fz + 2);
+                                        if (wz > cz - 2) wz = (short)(cz - 2);
+                                        RegisterCompiledPointLight(es->tx, es->ty, wx, wy, 0, wz);
+                                }
                         }
                 }
                 else if (oid >= 1000 && oid < 3000 && laststatobj < &statobjlist[MAXSTATS])
@@ -5559,6 +5731,14 @@ void SpawnExtSprites (void)
                                 word at = MAPSPOT(es->tx, es->ty, 0);
                                 if (at >= AREATILE && at < AREATILE + NUMAREAS)
                                         area_has_lamp[at - AREATILE] = true;
+                                if ((unsigned)es->tx < (unsigned)mapwidth && (unsigned)es->ty < (unsigned)mapheight)
+                                {
+                                        short fz = GetPointTileFloorZ(es->tx, es->ty, wx, wy);
+                                        short cz = GetPointTileCeilZ(es->tx, es->ty, wx, wy);
+                                        short wz = (short)(fz + 40);
+                                        if (wz > cz - 2) wz = (short)(cz - 2);
+                                        RegisterCompiledPointLight(es->tx, es->ty, wx, wy, 0, wz);
+                                }
                         }
                 }
         }

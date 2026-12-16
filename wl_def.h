@@ -1261,6 +1261,7 @@ extern  short           cam_auto_pitch;
 #define MAX_STEP_UP     16
 #define MIN_HEADROOM    48
 void    InitTileHeights (void);
+void    Draw_InvalidateLevelCache (void);
 void    RebuildLevelForFloorMode (void);
 int     GetCurveStairStep (byte fillet, long rx, long ry, boolean is_square);
 short   GetPointTileFloorZ (int tx, int ty, fixed wx, fixed wy);
