@@ -1428,7 +1428,8 @@ int CP_LoadGame(int quick)
                         handle=open(name,O_BINARY);
                         lseek(handle,32,SEEK_SET);
                         loadedgame=true;
-                        LoadTheGame(handle,0,0);
+                        if (LoadTheGame(handle,0,0))
+                                Automap_LoadSidecar(which);
                         loadedgame=false;
                         close(handle);
 
@@ -1467,7 +1468,8 @@ int CP_LoadGame(int quick)
                         DrawLSAction(0);
                         loadedgame=true;
 
-                        LoadTheGame(handle,LSA_X+8,LSA_Y+5);
+                        if (LoadTheGame(handle,LSA_X+8,LSA_Y+5))
+                                Automap_LoadSidecar(which);
                         close(handle);
 
                         StartGame=1;
@@ -1602,6 +1604,7 @@ int CP_SaveGame(int quick)
                         lseek(handle,32,SEEK_SET);
                         SaveTheGame(handle,0,0);
                         close(handle);
+                        Automap_SaveSidecar(which);
 
                         return 1;
                 }
@@ -1665,6 +1668,7 @@ int CP_SaveGame(int quick)
                                 SaveTheGame(handle,LSA_X+8,LSA_Y+5);
 
                                 close(handle);
+                                Automap_SaveSidecar(which);
 
                                 ShootSnd();
                                 exit=1;

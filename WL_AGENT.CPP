@@ -535,6 +535,8 @@ void    GivePoints (long points)
 
 void DrawWeapon (void)
 {
+        if (automap_mode == 1)
+                return;
         StatusDrawPic (32,8,KNIFEPIC+gamestate.weapon);
 }
 

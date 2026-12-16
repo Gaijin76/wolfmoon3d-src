@@ -1123,6 +1123,7 @@ void PushWall (int checkx, int checky, int dir)
         actorat[checkx+dx][checky+dy] = (objtype *) (tilemap[checkx+dx][checky+dy] = oldtile);
 
         gamestate.secretcount++;
+        Automap_MarkSecret (checkx, checky);
         pwallx = checkx;
         pwally = checky;
         pwalldir = dir;
@@ -1188,6 +1189,7 @@ void MovePWalls (void)
                 tilemap[pwallx][pwally] = 0;
                 actorat[pwallx][pwally] = 0;
                 *(mapsegs[0]+(pwally<<mapshift)+pwallx) = player->areanumber+AREATILE;
+                Automap_MarkSecret (pwallx, pwally);
 
 			 		 int dx=dirs[pwalldir][0], dy=dirs[pwalldir][1];
                 //

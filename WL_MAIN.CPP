@@ -273,6 +273,7 @@ void NewGame (int difficulty,int episode)
         gamestate.episode=episode;
 
         startgame = true;
+        Automap_ResetGame ();
 }
 
 //===========================================================================
@@ -476,6 +477,7 @@ boolean LoadTheGame(int file,int x,int y)
         checksum = DoChecksum((byte *)&LevelRatios[0],sizeof(LRstruct)*LRpack,checksum);
 
         DiskFlopAnim(x,y);
+        Automap_ResetGame ();
         SetupGameLevel ();
 
         DiskFlopAnim(x,y);

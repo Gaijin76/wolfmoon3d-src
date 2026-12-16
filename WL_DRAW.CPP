@@ -1288,7 +1288,7 @@ static boolean IsCellDark(int tx, int ty)
    word t;
    if(!opt_room_light)
       return false;
-   if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+   if(automap_mode == 3 || tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return false;
    t = *(mapsegs[0] + (ty << mapshift) + tx);
    if(t >= AREATILE && t < AREATILE + NUMAREAS)
@@ -1679,7 +1679,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
    int reach_tx = 0, reach_ty = 0;
    PROF_SCOPE(PROF_DRAW_SLICE);
 
-   if(ztop <= zbot || yclip_top > yclip_bot)
+   if(automap_mode == 3 || ztop <= zbot || yclip_top > yclip_bot)
       return;
 
    if(wallh <= 0) wallh = 800;
@@ -1979,7 +1979,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
 static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int yclip_top, int yclip_bot)
 {
    int seg_y0[32], seg_y1[32], cnt, p;
-   if(ztop <= zbot || yclip_top > yclip_bot)
+   if(automap_mode == 3 || ztop <= zbot || yclip_top > yclip_bot)
       return;
    if(col_br_cnt == 0 || col_br_drawing)
    {
@@ -2074,7 +2074,7 @@ static void DrawWallSliceWithUpper(int x, short zbot, short ztop, int wallh,
    short split_z;
    byte *save_blend = col_blend_tex;
 
-   if(ztop <= zbot || yclip_top > yclip_bot)
+   if(automap_mode == 3 || ztop <= zbot || yclip_top > yclip_bot)
       return;
    if(wallpic < 0 || wallpic >= DOORWALL || col_z_tex_double || col_mirror_top)
    {
@@ -3107,7 +3107,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
 
    if(!opt_vault)
       return;
-   if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+   if(automap_mode == 3 || tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return;
    if(!fast_luts_built)
       BuildFastMathLUTs();
@@ -3577,7 +3577,7 @@ static void DrawStairsSegment(int tx, int ty, long x0, long y0, long x1, long y1
    long rx0, ry0, rx1, ry1, u0, u1, du;
    long dx, dy;
 
-   if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+   if(automap_mode == 3 || tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return;
    if(!opt_high_ceil || col_ytop > col_ybot)
       return;
@@ -3737,7 +3737,7 @@ static void DrawCustomStairsSegment(int tx, int ty, long x0, long y0, long x1, l
    byte sp, fillet;
    int sdir;
 
-   if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+   if(automap_mode == 3 || tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return;
    if(!opt_high_ceil || col_ytop > col_ybot)
       return;
@@ -3985,7 +3985,7 @@ static void DrawSlopeSegment(int tx, int ty, long x0, long y0, long x1, long y1)
    long prev_wx, prev_wy;
    short prev_z_s;
 
-   if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+   if(automap_mode == 3 || tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return;
    if(!opt_high_ceil || col_ytop > col_ybot)
       return;
@@ -4223,10 +4223,12 @@ static void DrawSlopeSegment(int tx, int ty, long x0, long y0, long x1, long y1)
    }
 }
 
-static boolean IsArchSideSolid(int nx, int ny, short ref_ceilz)
+static boolean IsArchSideSolidFrom(int nx, int ny, int from_x, int from_y, short ref_ceilz)
 {
    byte t;
    if(nx < 0 || nx >= mapwidth || ny < 0 || ny >= mapheight)
+      return false;
+   if(tileheight[nx][ny].special == CELL_DIAG45 && IsDiag45EdgeOpen(nx, ny, from_x, from_y))
       return false;
    t = tilemap[nx][ny];
    if(t != 0 && !(t & 0x80) && t != 64)
@@ -4239,7 +4241,7 @@ static boolean IsArchSideSolid(int nx, int ny, short ref_ceilz)
 static boolean IsArchCutoutOnAxis(int tx, int ty, boolean is_vert)
 {
    short cz;
-   if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+   if(automap_mode == 3 || tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return false;
    if(!(tileheight[tx][ty].flags & TH_ARCH_CUTOUT))
       return false;
@@ -4254,8 +4256,8 @@ static boolean IsArchCutoutOnAxis(int tx, int ty, boolean is_vert)
       return true;
    cz = tileheight[tx][ty].ceilz;
    if(is_vert)
-      return IsArchSideSolid(tx, ty - 1, cz) && IsArchSideSolid(tx, ty + 1, cz);
-   return IsArchSideSolid(tx - 1, ty, cz) && IsArchSideSolid(tx + 1, ty, cz);
+      return IsArchSideSolidFrom(tx, ty - 1, tx, ty, cz) && IsArchSideSolidFrom(tx, ty + 1, tx, ty, cz);
+   return IsArchSideSolidFrom(tx - 1, ty, tx, ty, cz) && IsArchSideSolidFrom(tx + 1, ty, tx, ty, cz);
 }
 
 static boolean ComputeRadialFilletAt(long cx, long cy, double R, long hitx, long hity, long *outx, long *outy);
@@ -4693,7 +4695,7 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
    long dx, dy;
    PROF_SCOPE(PROF_ARCH_VAULT);
 
-   if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+   if(automap_mode == 3 || tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return;
    slope_ceil = opt_high_ceil && ((tileheight[tx][ty].flags & TH_SLOPE_CEIL) != 0);
    exit_ceilz = slope_ceil ? GetPointTileCeilZ(tx, ty, x1, y1) : cur_ceilz;
@@ -4778,8 +4780,8 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
    }
    else
    {
-      ns_corridor = IsArchSideSolid(tx - 1, ty, cur_ceilz) && IsArchSideSolid(tx + 1, ty, cur_ceilz);
-      ew_corridor = IsArchSideSolid(tx, ty - 1, cur_ceilz) && IsArchSideSolid(tx, ty + 1, cur_ceilz);
+      ns_corridor = IsArchSideSolidFrom(tx - 1, ty, tx, ty, cur_ceilz) && IsArchSideSolidFrom(tx + 1, ty, tx, ty, cur_ceilz);
+      ew_corridor = IsArchSideSolidFrom(tx, ty - 1, tx, ty, cur_ceilz) && IsArchSideSolidFrom(tx, ty + 1, tx, ty, cur_ceilz);
    }
 
    if(!ns_corridor && !ew_corridor)
@@ -6102,7 +6104,7 @@ static int GetTileAABBSubBoxes(int tx, int ty, int base_vpic, int base_hpic, int
    byte sp, mask;
    double x0, y0;
    int cnt = 0, c;
-   if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+   if(automap_mode == 3 || tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return 0;
    if(tilemap[tx][ty] != 0)
       return 0;
@@ -6661,7 +6663,7 @@ static boolean QuarterShapeRayTest(int tx, int ty, long ent_x, long ent_y, doubl
    int c, best_c, base_vpic, base_hpic, custom_aw;
 
    *out_inside = false;
-   if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+   if(automap_mode == 3 || tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return false;
    if(tilemap[tx][ty] != 0)
       return false;
@@ -7638,6 +7640,13 @@ static void ApplyEdgeControlVert(int tx, int ty, int wx, int wy);
 static void ApplyEdgeControlHoriz(int tx, int ty, int wx, int wy);
 static void ApplyBisectorWallTex(int tx, int ty, long adj_x, long adj_y, boolean was_vert, int *wallpic, int *other_pic, int *tex_col);
 
+static boolean am_ray_blocked_col = false;
+static void AM_MarkExploredRayCell(int tx, int ty)
+{
+   if(!am_ray_blocked_col && (unsigned)tx < (unsigned)mapwidth && (unsigned)ty < (unsigned)mapheight)
+      explored[tx][ty] = 1;
+}
+
 static boolean CheckShortSolidTile(int tx, int ty, long ox, long oy, double rdx, double rdy, boolean is_vert, byte tile_val)
 {
    long save_x = xintercept, save_y = yintercept;
@@ -7659,6 +7668,7 @@ static boolean CheckShortSolidTile(int tx, int ty, long ox, long oy, double rdx,
       return false;
 
    spotvis[tx][ty] = 1;
+   AM_MarkExploredRayCell(tx, ty);
 
    pw = PlainWallTile(GetCellWallIdx(tx, ty, (word)(tile_val & 63)));
    if(pw <= 0) pw = 1;
@@ -7801,6 +7811,7 @@ static boolean HandleLoweredBevel90(int wx, int wy, int prev_tx, int prev_ty,
    short upper_bot;
 
    DrawArchVault(prev_tx, prev_ty, prev_rx, prev_ry, bnd_x, bnd_y);
+   AM_MarkExploredRayCell(wx, wy);
 
    pw = PlainWallTile(GetCellWallIdx(wx, wy, (word)(tile_val & 63)));
    if(pw <= 0) pw = 1;
@@ -8084,6 +8095,7 @@ static int HandleBevelCurveHit(int wx, int wy, long ent_x, long ent_y,
       return -1;
 
    spotvis[wx][wy] = 1;
+   AM_MarkExploredRayCell(wx, wy);
    if(!is_arc && (!opt_high_ceil || top_z >= cur_ceilz))
       return 0;
 
@@ -8446,7 +8458,7 @@ static byte CurveOppCornerMask(int tx, int ty)
 {
    byte f;
    int k, c = 0;
-   if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+   if(automap_mode == 3 || tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return 0;
    if(tileheight[tx][ty].special != CELL_STAIR_CURVE ||
       !(tileheight[tx][ty].flags2 & TH2_CURVE_WALLFILLET))
@@ -8804,6 +8816,7 @@ void HitVertWall (void)
         old_yint = yintercept;
         tx = xtile - xtilestep;
         ty = (int)(yintercept >> TILESHIFT);
+        AM_MarkExploredRayCell(xtile, ty);
         if (tilehit != 64 &&
             !((tilehit & 0x40) && (unsigned)tx < (unsigned)mapwidth && (unsigned)ty < (unsigned)mapheight &&
               (tilemap[tx][ty] & 0x80)))
@@ -9019,6 +9032,7 @@ void HitHorizWall (void)
         old_yint = yintercept;
         tx = (int)(xintercept >> TILESHIFT);
         ty = ytile - ytilestep;
+        AM_MarkExploredRayCell(tx, ytile);
         if (tilehit != 64 &&
             !((tilehit & 0x40) && (unsigned)tx < (unsigned)mapwidth && (unsigned)ty < (unsigned)mapheight &&
               (tilemap[tx][ty] & 0x80)))
@@ -9952,6 +9966,10 @@ int HitHorizDoor (void)
                    ? tileheight[dtx][ytile].special : (byte)CELL_ARCHWAY;
 
         doornum = tilehit&0x7f;
+        AM_MarkExploredRayCell(dtx, ytile);
+        if (doornum >= 0 && doornum < MAXDOORS &&
+            doorobjlist[doornum].action == dr_closed && doorposition[doornum] == 0)
+                am_ray_blocked_col = true;
         if (dsp == CELL_DOOR_SPLIT)
         {
                 word half_open = doorposition[doornum] >> 1;
@@ -10119,6 +10137,10 @@ int HitVertDoor (void)
                    ? tileheight[xtile][dty].special : (byte)CELL_ARCHWAY;
 
         doornum = tilehit&0x7f;
+        AM_MarkExploredRayCell(xtile, dty);
+        if (doornum >= 0 && doornum < MAXDOORS &&
+            doorobjlist[doornum].action == dr_closed && doorposition[doornum] == 0)
+                am_ray_blocked_col = true;
         if (dsp == CELL_DOOR_SPLIT)
         {
                 word half_open = doorposition[doornum] >> 1;
@@ -14832,6 +14854,8 @@ void AsmRefresh()
         yspot=(*((word *)&xintercept+1)<<mapshift)+ytile;
 
         VGAMAPMASK(1 << (pixx & 3));
+        am_ray_blocked_col = false;
+        AM_MarkExploredRayCell(focaltx, focalty);
 
 #ifdef DEBUGRAYTRACER
 		  if(pixx==93)
@@ -15073,6 +15097,9 @@ vertentry:
                         if (DrawRevolveDoorRay(xtile, dty_hit, dnum, xtile - xtilestep, dty_hit,
                                                ray_x, ray_y, true, ray_tx, ray_ty, ray_x, ray_y) != 1)
                             goto passvert;
+                        AM_MarkExploredRayCell(xtile, dty_hit);
+                        if (dnum < MAXDOORS && doorobjlist[dnum].action == dr_closed && doorposition[dnum] == 0)
+                            am_ray_blocked_col = true;
                     }
                     else if (dsp == CELL_DOOR_SWING || dsp == CELL_DOOR_PIVOT)
                     {
@@ -15084,6 +15111,9 @@ vertentry:
                         DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, ox, oy);
                         if (!DrawSwingDoorSlice(dnum, xtile - xtilestep, dty_hit, ox, oy, tex_u, use_vert_s))
                             goto passvert;
+                        AM_MarkExploredRayCell(xtile, dty_hit);
+                        if (dnum < MAXDOORS && doorobjlist[dnum].action == dr_closed && doorposition[dnum] == 0)
+                            am_ray_blocked_col = true;
                     }
                     else if (dsp == CELL_DOOR_TOP)
                     {
@@ -15380,6 +15410,7 @@ vertentry:
                                         if (!Diag45RayTestDir(xtile, wy, tilefillet[xtile][wy], ray_x, ray_y, rdx, rdy, &ox, &oy, &tc))
                                             goto passvert;
                                         spotvis[xtile][wy] = 1;
+                                        AM_MarkExploredRayCell(xtile, wy);
                                         DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, ox, oy);
                                         DrawDiag45Slice(xtile, wy, ox, oy, tc, (byte)tilehit);
                                         break;
@@ -15390,6 +15421,7 @@ vertentry:
                                         if (*((word *)&yintbuf + 1) != *((word *)&yintercept + 1))
                                             goto passvert;
                                         spotvis[xtile][wy] = 1;
+                                        AM_MarkExploredRayCell(xtile, wy);
                                         yintercept = yintbuf;
                                         xintercept = (xtile << TILESHIFT) | 0x8000;
                                         DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, xintercept, yintercept);
@@ -15405,6 +15437,7 @@ vertentry:
                                                                  xtilestep, ytilestep, &hx, &hy))
                                             goto passvert;
                                         spotvis[xtile][wy] = 1;
+                                        AM_MarkExploredRayCell(xtile, wy);
                                         xintercept = hx;
                                         yintercept = hy;
                                         DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, xintercept, yintercept);
@@ -15498,6 +15531,27 @@ vertentry:
             }
 passvert:
             *((byte *)spotvis+xspot)=1;
+            if (!am_ray_blocked_col)
+            {
+                int px_v = xtile;
+                int py_v = (int)(*((word *)&yintercept + 1));
+                if ((unsigned)px_v < (unsigned)mapwidth && (unsigned)py_v < (unsigned)mapheight)
+                {
+                    byte pt_v = tilemap[px_v][py_v];
+                    if (pt_v & 0x80)
+                    {
+                        int dn_v = pt_v & 0x7f;
+                        AM_MarkExploredRayCell(px_v, py_v);
+                        if (dn_v < MAXDOORS && doorobjlist[dn_v].action == dr_closed && doorposition[dn_v] == 0 &&
+                            (IsPivotDoor(tileheight[px_v][py_v].special) || doorobjlist[dn_v].vertical))
+                            am_ray_blocked_col = true;
+                    }
+                    else
+                    {
+                        AM_MarkExploredRayCell(px_v, py_v);
+                    }
+                }
+            }
             xtile+=xtilestep;
             yintercept+=ystep;
             xspot=(xtile<<mapshift)+*((word *)&yintercept+1);
@@ -15644,6 +15698,9 @@ horizentry:
                         if (DrawRevolveDoorRay(dtx_hit, ytile, dnum, dtx_hit, ytile - ytilestep,
                                                ray_x, ray_y, true, ray_tx, ray_ty, ray_x, ray_y) != 1)
                             goto passhoriz;
+                        AM_MarkExploredRayCell(dtx_hit, ytile);
+                        if (dnum < MAXDOORS && doorobjlist[dnum].action == dr_closed && doorposition[dnum] == 0)
+                            am_ray_blocked_col = true;
                     }
                     else if (dsp == CELL_DOOR_SWING || dsp == CELL_DOOR_PIVOT)
                     {
@@ -15655,6 +15712,9 @@ horizentry:
                         DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, ox, oy);
                         if (!DrawSwingDoorSlice(dnum, dtx_hit, ytile - ytilestep, ox, oy, tex_u, use_vert_s))
                             goto passhoriz;
+                        AM_MarkExploredRayCell(dtx_hit, ytile);
+                        if (dnum < MAXDOORS && doorobjlist[dnum].action == dr_closed && doorposition[dnum] == 0)
+                            am_ray_blocked_col = true;
                     }
                     else if (dsp == CELL_DOOR_TOP)
                     {
@@ -15952,6 +16012,7 @@ horizentry:
                                         if (!Diag45RayTestDir(wx, ytile, tilefillet[wx][ytile], ray_x, ray_y, rdx, rdy, &ox, &oy, &tc))
                                             goto passhoriz;
                                         spotvis[wx][ytile] = 1;
+                                        AM_MarkExploredRayCell(wx, ytile);
                                         DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, ox, oy);
                                         DrawDiag45Slice(wx, ytile, ox, oy, tc, (byte)tilehit);
                                         break;
@@ -15962,6 +16023,7 @@ horizentry:
                                         if (*((word *)&xintbuf + 1) != *((word *)&xintercept + 1))
                                             goto passhoriz;
                                         spotvis[wx][ytile] = 1;
+                                        AM_MarkExploredRayCell(wx, ytile);
                                         xintercept = xintbuf;
                                         yintercept = (ytile << TILESHIFT) | 0x8000;
                                         DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, xintercept, yintercept);
@@ -15977,6 +16039,7 @@ horizentry:
                                                                  xtilestep, ytilestep, &hx, &hy))
                                             goto passhoriz;
                                         spotvis[wx][ytile] = 1;
+                                        AM_MarkExploredRayCell(wx, ytile);
                                         xintercept = hx;
                                         yintercept = hy;
                                         DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, xintercept, yintercept);
@@ -16070,6 +16133,27 @@ horizentry:
             }
 passhoriz:
             *((byte *)spotvis+yspot)=1;
+            if (!am_ray_blocked_col)
+            {
+                int px_h = (int)(*((word *)&xintercept + 1));
+                int py_h = ytile;
+                if ((unsigned)px_h < (unsigned)mapwidth && (unsigned)py_h < (unsigned)mapheight)
+                {
+                    byte pt_h = tilemap[px_h][py_h];
+                    if (pt_h & 0x80)
+                    {
+                        int dn_h = pt_h & 0x7f;
+                        AM_MarkExploredRayCell(px_h, py_h);
+                        if (dn_h < MAXDOORS && doorobjlist[dn_h].action == dr_closed && doorposition[dn_h] == 0 &&
+                            (IsPivotDoor(tileheight[px_h][py_h].special) || !doorobjlist[dn_h].vertical))
+                            am_ray_blocked_col = true;
+                    }
+                    else
+                    {
+                        AM_MarkExploredRayCell(px_h, py_h);
+                    }
+                }
+            }
             ytile+=ytilestep;
             xintercept+=xstep;
             yspot=(*((word *)&xintercept+1)<<mapshift)+ytile;
@@ -16289,7 +16373,8 @@ void WallRefresh (void)
                 PROF_SCOPE(PROF_WALLREFRESH);
                 AsmRefresh ();
         }
-        DrawTexturedFloor ();
+        if (automap_mode != 3)
+                DrawTexturedFloor ();
 }
 
 //==========================================================================
@@ -16319,15 +16404,51 @@ void    ThreeDRefresh (void)
 //
 // follow the walls from there to the right, drawwing as we go
 //
-        VGAClearScreen ();
+        {
+                static byte am_m3_prev = 0;
+                if (automap_mode == 3)
+                {
+                        static long am_m3_px = -1L, am_m3_py = -1L;
+                        static int am_m3_ang = -1;
+                        boolean door_moving = false;
+                        int di;
+                        for (di = 0; di < MAXDOORS; di++)
+                        {
+                                if (doorobjlist[di].action == dr_opening || doorobjlist[di].action == dr_closing)
+                                {
+                                        door_moving = true;
+                                        break;
+                                }
+                        }
+                        if (am_m3_prev != 3 || player->x != am_m3_px || player->y != am_m3_py ||
+                            player->angle != am_m3_ang || door_moving || pwallstate)
+                        {
+                                WallRefresh ();
+                                am_m3_px = player->x;
+                                am_m3_py = player->y;
+                                am_m3_ang = player->angle;
+                        }
+                        Automap_UpdateExplored ();
+                        Automap_DrawFullView ();
+                }
+                else
+                {
+                        VGAClearScreen ();
 
-        WallRefresh ();
+                        WallRefresh ();
+                        Automap_UpdateExplored ();
 
 //
 // draw all the scaled images
 //
-        DrawScaleds();                  // draw scaled stuff
-        DrawPlayerWeapon ();    // draw player's hands
+                        DrawScaleds();                  // draw scaled stuff
+                        DrawPlayerWeapon ();    // draw player's hands
+
+                        if (automap_mode == 2)
+                                Automap_DrawOverlay ();
+                }
+                am_m3_prev = automap_mode;
+        }
 
 //
 // show screen and time last cycle
@@ -16342,6 +16463,8 @@ void    ThreeDRefresh (void)
         }
         
         vbuf-=screenofs;
+        if (automap_mode == 1)
+                Automap_DrawHUD ();
         vdisp=vbuf;
 
         _asm {

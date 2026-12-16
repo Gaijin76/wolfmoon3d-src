@@ -135,7 +135,7 @@ static boolean IsAutoCorridorCellForTex (int cx, int cy)
             tileheight[cx][cy].ceilz <= TILE_UNIT_HEIGHT + (TILE_UNIT_HEIGHT / 2))
                 return true;
         p2 = MAPSPOT(cx, cy, 2);
-        if (p2 != 0 && ((p2 >> 14) & 3) == 0 && !IsInOpen2x2Quad(cx, cy))
+        if (p2 != 0 && ((p2 >> 6) & 3) == 0 && ((p2 >> 14) & 3) == 0 && !IsInOpen2x2Quad(cx, cy))
                 return true;
         return false;
 }
@@ -536,44 +536,58 @@ static boolean IsWallSolidForHeight (int x, int y)
         return (t != 0 && !(t & 0x80));
 }
 
-static boolean IsCorridorSideForDoor (int tx, int ty)
+static boolean IsWallFaceSolidToward (int wx, int wy, int from_x, int from_y)
+{
+        byte t, sp, f;
+        int dx, dy;
+        if (wx < 0 || wx >= mapwidth || wy < 0 || wy >= mapheight)
+                return true;
+        t = tilemap[wx][wy];
+        if (t == 0 || (t & 0x80))
+                return false;
+        sp = tileheight[wx][wy].special;
+        if (sp == CELL_DIAG45)
+        {
+                f = tilefillet[wx][wy];
+                dx = from_x - wx;
+                dy = from_y - wy;
+                if (dx == -1 && dy == 0) return ((f & (FILLET_NW | FILLET_SW)) != 0);
+                if (dx ==  1 && dy == 0) return ((f & (FILLET_NE | FILLET_SE)) != 0);
+                if (dx ==  0 && dy == -1) return ((f & (FILLET_NW | FILLET_NE)) != 0);
+                if (dx ==  0 && dy ==  1) return ((f & (FILLET_SW | FILLET_SE)) != 0);
+                return false;
+        }
+        return true;
+}
+
+static boolean IsTileOpenForSwing (int tx, int ty)
 {
         if (tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
-                return true;
-        if (tilemap[tx][ty] != 0)
-                return true;
-        return ((IsWallSolidForHeight(tx - 1, ty) && IsWallSolidForHeight(tx + 1, ty)) ||
-                (IsWallSolidForHeight(tx, ty - 1) && IsWallSolidForHeight(tx, ty + 1)));
+                return false;
+        return (tilemap[tx][ty] == 0);
 }
 
 static boolean IsSwingOpenSideSafe (int ox, int oy, int perp_dx, int perp_dy, int fwd_dx, int fwd_dy, int hinge_dx, int hinge_dy)
 {
+        int fx = ox + fwd_dx, fy = oy + fwd_dy;
+        int hx = ox + hinge_dx, hy = oy + hinge_dy;
+        int ux = ox - hinge_dx, uy = oy - hinge_dy;
         (void)perp_dx;
         (void)perp_dy;
-        if (ox < 0 || ox >= mapwidth || oy < 0 || oy >= mapheight)
+        if (!IsTileOpenForSwing(ox, oy))
                 return false;
-        if (tilemap[ox][oy] != 0)
+        /* Never swing into a 1-tile-wide corridor/pinch (opposite tile or free swing side blocked) */
+        if (!IsTileOpenForSwing(fx, fy))
                 return false;
-        /* Corridor side: allow swing ONLY if corridor doesn't go straight past door, turns solely away from hinge, and hinge rests on closed wall */
-        if (IsCorridorSideForDoor(ox, oy))
-        {
-                int fx = ox + fwd_dx, fy = oy + fwd_dy;
-                int hx = ox + hinge_dx, hy = oy + hinge_dy;
-                int ux = ox - hinge_dx, uy = oy - hinge_dy;
-                if (fx < 0 || fx >= mapwidth || fy < 0 || fy >= mapheight || !IsWallSolidForHeight(fx, fy))
-                        return false;
-                if (hx < 0 || hx >= mapwidth || hy < 0 || hy >= mapheight || !IsWallSolidForHeight(hx, hy))
-                        return false;
-                if (ux < 0 || ux >= mapwidth || uy < 0 || uy >= mapheight || IsWallSolidForHeight(ux, uy))
-                        return false;
-                return true;
-        }
-        /* Room side: safe inside room provided hinge edge isn't blocked by another doorway */
-        {
-                int hx = ox + hinge_dx, hy = oy + hinge_dy;
-                if (hx >= 0 && hx < mapwidth && hy >= 0 && hy < mapheight && (tilemap[hx][hy] & 0x80))
-                        return false;
-        }
+        if (!IsTileOpenForSwing(ux, uy))
+                return false;
+        if (!IsTileOpenForSwing(fx - hinge_dx, fy - hinge_dy))
+                return false;
+        /* Hinge edge must not hit another door, nor block an open 1-tile corridor mouth behind the blade */
+        if (hx < 0 || hx >= mapwidth || hy < 0 || hy >= mapheight || (tilemap[hx][hy] & 0x80))
+                return false;
+        if (tilemap[hx][hy] == 0 && !IsTileOpenForSwing(hx + fwd_dx, hy + fwd_dy))
+                return false;
         return true;
 }
 
@@ -1916,7 +1930,7 @@ void InitTileHeights (void)
                                         }
                                         else
                                                 dooredge[dnum] = (player && player->x < ((long)x << TILESHIFT)) ? 1 : 0;
-                                        open_x = x + ((dooredge[dnum] == 0) ? 1 : -1);
+                                        open_x = x + ((dooredge[dnum] == 0) ? -1 : 1);
                                         if (open_x >= 0 && open_x < mapwidth)
                                         {
                                                 word oa = MAPSPOT(open_x, y, 0);
@@ -1943,7 +1957,7 @@ void InitTileHeights (void)
                                         }
                                         else
                                                 dooredge[dnum] = (player && player->y < ((long)y << TILESHIFT)) ? 1 : 0;
-                                        open_y = y + ((dooredge[dnum] == 0) ? 1 : -1);
+                                        open_y = y + ((dooredge[dnum] == 0) ? -1 : 1);
                                         if (open_y >= 0 && open_y < mapheight)
                                         {
                                                 word oa = MAPSPOT(x, open_y, 0);
@@ -2687,8 +2701,24 @@ void InitTileHeights (void)
                                                 dooredge[dnum] = vert
                                                         ? ((player && player->x < ((long)x << TILESHIFT)) ? 1 : 0)
                                                         : ((player && player->y < ((long)y << TILESHIFT)) ? 1 : 0);
-                                        ax = vert ? (x + ((dooredge[dnum] == 1) ? -1 : 1)) : x;
-                                        ay = vert ? y : (y + ((dooredge[dnum] == 1) ? -1 : 1));
+                                        if (tileheight[x][y].special == CELL_DOOR_SWING)
+                                        {
+                                                boolean side_ok = vert
+                                                        ? ((dooredge[dnum] == 0)
+                                                           ? IsSwingOpenSideSafe(x - 1, y, 0, -1, -1, 0, 0, 1)
+                                                           : IsSwingOpenSideSafe(x + 1, y, 0, -1,  1, 0, 0, 1))
+                                                        : ((dooredge[dnum] == 0)
+                                                           ? IsSwingOpenSideSafe(x, y - 1, -1, 0, 0, -1, 1, 0)
+                                                           : IsSwingOpenSideSafe(x, y + 1, -1, 0, 0,  1, 1, 0));
+                                                if (!side_ok)
+                                                {
+                                                        tileheight[x][y].special = CELL_DOOR_SPLIT;
+                                                        dooredge[dnum] = 0;
+                                                        continue;
+                                                }
+                                        }
+                                        ax = vert ? (x + ((dooredge[dnum] == 0) ? -1 : 1)) : x;
+                                        ay = vert ? y : (y + ((dooredge[dnum] == 0) ? -1 : 1));
                                         if (ax >= 0 && ax < mapwidth && ay >= 0 && ay < mapheight && tilemap[ax][ay] == 0)
                                         {
                                                 word oa = MAPSPOT(ax, ay, 0);
@@ -2870,6 +2900,33 @@ void InitTileHeights (void)
                                                 }
                                         }
                                 }
+                        }
+                }
+        }
+
+        // Lift fake auto-corridor/niche cells whose opposing walls include an open-facing CELL_DIAG45 face
+        for (x = 1; x < mapwidth - 1; x++)
+        {
+                for (y = 1; y < mapheight - 1; y++)
+                {
+                        boolean w_sol, e_sol, n_sol, s_sol;
+                        byte sp = tileheight[x][y].special;
+                        if (tilemap[x][y] != 0 || (tileheight[x][y].flags & TH_SKY) || (MAPSPOT(x, y, 1) & 0x8000))
+                                continue;
+                        if (tileheight[x][y].ceilz >= TILE_UNIT_HEIGHT * 2)
+                                continue;
+                        if (!(sp == CELL_ARCHWAY || sp == CELL_FILL180 || sp == CELL_NICCHIA))
+                                continue;
+                        w_sol = IsWallFaceSolidToward(x - 1, y, x, y);
+                        e_sol = IsWallFaceSolidToward(x + 1, y, x, y);
+                        n_sol = IsWallFaceSolidToward(x, y - 1, x, y);
+                        s_sol = IsWallFaceSolidToward(x, y + 1, x, y);
+                        if (!((w_sol && e_sol) || (n_sol && s_sol)))
+                        {
+                                tileheight[x][y].ceilz = TILE_UNIT_HEIGHT * 2;
+                                tileheight[x][y].flags &= ~TH_ARCH_CUTOUT;
+                                tileheight[x][y].special = CELL_NORMAL;
+                                tilefillet[x][y] = 0;
                         }
                 }
         }
@@ -3056,7 +3113,9 @@ void InitTileHeights (void)
                                                         if (IsWallSolidForHeight(nx, ny) && tilemap[nx][ny] != 64)
                                                         {
                                                                 word wt;
-                                                                if (walltex_map[nx][ny] > 0)
+                                                                if (walltex_map[nx][ny] > 0 &&
+                                                                    (walltex_map[nx][ny] >= 64 ||
+                                                                     walltex_map[nx][ny] != (word)(tilemap[nx][ny] & 63)))
                                                                 {
                                                                         has_custom = true;
                                                                         continue;
@@ -5556,6 +5615,7 @@ void SetupGameLevel (void)
 //
         memset (tilemap,0,sizeof(tilemap));
         memset (actorat,0,sizeof(actorat));
+        Automap_InitLevel ();
         map = mapsegs[0];
         for (y=0;y<mapheight;y++)
                 for (x=0;x<mapwidth;x++)

@@ -502,6 +502,9 @@ void PollControls (void)
         memcpy (buttonheld,buttonstate,sizeof(buttonstate));
         memset (buttonstate,0,sizeof(buttonstate));
 
+        if (Automap_IsEditingPin())
+                return;
+
         if (demoplayback)
         {
         //
@@ -532,7 +535,7 @@ void PollControls (void)
 //
         PollKeyboardButtons ();
 
-        if (mouseenabled)
+        if (mouseenabled && automap_mode != 3)
                 PollMouseButtons ();
 
         if (joystickenabled)
@@ -543,7 +546,7 @@ void PollControls (void)
 //
         PollKeyboardMove ();
 
-        if (mouseenabled)
+        if (mouseenabled && automap_mode != 3)
                 PollMouseMove ();
 
         if (joystickenabled)
@@ -635,26 +638,53 @@ void CheckKeys (void)
         if (screenfaded || demoplayback)        // don't do anything with a faded screen
                 return;
 
+        if (Automap_IsEditingPin())
+        {
+                Automap_HandleInput();
+                return;
+        }
+
         scan = LastScan;
 
         {
                 static boolean prev_notex_key = false;
                 static boolean prev_mlook_key = false;
                 static boolean prev_tp_key = false;
+                static boolean prev_am_key = false;
                 boolean cur_notex_key = Keyboard[sc_T] && !Keyboard[sc_Tab] && !Keyboard[sc_Home];
-                boolean cur_mlook_key = Keyboard[sc_M] && !Keyboard[sc_Tab];
+                boolean cur_mlook_key = Keyboard[sc_K] && !Keyboard[sc_Tab];
                 boolean cur_tp_key = Keyboard[sc_V] && !Keyboard[sc_Tab];
+                boolean cur_am_key = Keyboard[sc_M] && !Keyboard[sc_Tab] && !Keyboard[sc_L] && !Keyboard[sc_I];
                 if (cur_notex_key && !prev_notex_key)
                         opt_notex = (opt_notex + 1) % 3;
                 if (cur_mlook_key && !prev_mlook_key)
                         opt_mouselook = (boolean)!opt_mouselook;
                 if (cur_tp_key && !prev_tp_key)
                         opt_thirdperson = (boolean)!opt_thirdperson;
+                if (cur_am_key && !prev_am_key)
+                {
+                        byte old_mode = automap_mode;
+                        automap_mode = (byte)((automap_mode + 1) & 3);
+                        if (old_mode == 1)
+                                Automap_RestoreHUD();
+                        if (automap_mode == 3)
+                        {
+                                Automap_EnterFullView();
+                                if (MousePresent)
+                                        Mouse(MDelta);
+                        }
+                        else if (old_mode == 3)
+                        {
+                                if (MousePresent)
+                                        Mouse(MDelta);
+                        }
+                }
                 prev_notex_key = cur_notex_key;
                 prev_mlook_key = cur_mlook_key;
                 prev_tp_key = cur_tp_key;
+                prev_am_key = cur_am_key;
         }
-
+        Automap_HandleInput();
 
         #ifdef SPEAR
         //
