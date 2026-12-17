@@ -1142,10 +1142,10 @@ static byte shadow_lut[SHADOW_LEVELS][256];
 static byte half_bright_lut[256];
 static byte ident_lut[256];
 static boolean wall_shade_built = false;
-static double col_ray_kx = 1.0, col_ray_ky = 0.0;
-static double ray_cos_lut[FINEANGLES];
-static double ray_sin_lut[FINEANGLES];
-static double ray_inv_cosp_lut[MAXVIEWWIDTH];
+static long col_ray_kx_fp = 4096L, col_ray_ky_fp = 0L;
+static long ray_cos_fp[FINEANGLES];
+static long ray_sin_fp[FINEANGLES];
+static long ray_inv_cosp_fp[MAXVIEWWIDTH];
 static boolean ray_angle_luts_built = false;
 static int ray_cosp_vw = -1;
 static int ray_cosp_sc = -1;
@@ -1170,8 +1170,8 @@ static void BuildRayAngleLUTs(void)
       for (i = 0; i < FINEANGLES; i++)
       {
          double a = (double)i * step;
-         ray_cos_lut[i] = cos(a);
-         ray_sin_lut[i] = sin(a);
+         ray_cos_fp[i] = FastRoundDouble(cos(a) * 4096.0);
+         ray_sin_fp[i] = FastRoundDouble(sin(a) * 4096.0);
       }
       ray_angle_luts_built = true;
    }
@@ -1183,7 +1183,7 @@ static void BuildRayAngleLUTs(void)
          double cp = cos((double)pixelangle[i] * pstep);
          if (cp < 0.05 && cp > -0.05)
             cp = (cp >= 0.0) ? 0.05 : -0.05;
-         ray_inv_cosp_lut[i] = 1.0 / cp;
+         ray_inv_cosp_fp[i] = FastRoundDouble((1.0 / cp) * 4096.0);
       }
       ray_cosp_vw = viewwidth;
       ray_cosp_sc = scale;
@@ -1208,6 +1208,10 @@ void Draw_InvalidateLevelCache(void)
 extern "C" {
 void __cdecl AsmDrawWallFast(byte *vmem, int count, long z_fp, long z_step,
                              const byte *tex, const byte *slut, int is_tall);
+void __cdecl AsmDrawWallBlend(byte *vmem, int count, long z_fp, long z_step,
+                              const byte *tex, const byte *btex,
+                              const byte *slut, int is_tall,
+                              const byte *blend_lut);
 void __cdecl AsmDrawVaultSpan(byte *vmem, int count, long z_fp, long z_step,
                               long v_fp, long v_step, const byte *tex_base,
                               const byte *slut, int mode);
@@ -1522,7 +1526,7 @@ static boolean IsDarkShadowCell(int tx, int ty)
    return IsCellDark(tx, ty);
 }
 
-static boolean HasWallShadowNearCol(long w_x64, long w_y64, int reach_tx, int reach_ty)
+static boolean HasWallShadowNearCol(long w_x64, long w_y64, int reach_tx, int reach_ty, int zbot, int ztop)
 {
    int i, tx = (int)(w_x64 >> 6), ty = (int)(w_y64 >> 6);
    if(!opt_shadows || wall_shadow_cnt <= 0)
@@ -1536,9 +1540,34 @@ static boolean HasWallShadowNearCol(long w_x64, long w_y64, int reach_tx, int re
       for(i = 0; i < wall_shadow_cnt; i++)
       {
          const wall_shadow_t *ws = &wall_shadows[i];
-         if(tx >= ws->min_tx && tx <= ws->max_tx && ty >= ws->min_ty && ty <= ws->max_ty)
-            return true;
-         if(reach_tx >= ws->min_tx && reach_tx <= ws->max_tx && reach_ty >= ws->min_ty && reach_ty <= ws->max_ty)
+         long dx, dy, fwd14, fden, t_fp, side14, sv, r2;
+         int u;
+         if((reach_tx < ws->min_tx || reach_tx > ws->max_tx || reach_ty < ws->min_ty || reach_ty > ws->max_ty) &&
+            (tx < ws->min_tx || tx > ws->max_tx || ty < ws->min_ty || ty > ws->max_ty))
+            continue;
+         if((long)zbot > (long)ws->lz && ws->skip_above)
+            continue;
+         if((long)ztop < (long)ws->lz && ws->skip_below)
+            continue;
+         dx = w_x64 - ws->lx64;
+         dy = w_y64 - ws->ly64;
+         if(dx < -640L || dx > 640L || dy < -640L || dy > 640L)
+            continue;
+         fwd14 = dx * ws->ux_fp + dy * ws->uy_fp;
+         if(fwd14 <= ws->d_xy_min_fp || fwd14 > ws->max_fwd_fp)
+            continue;
+         r2 = dx * dx + dy * dy;
+         if(r2 >= ws->sh_r2_thresh[SHADOW_LEVELS - 1])
+            continue;
+         fden = fwd14 >> 6;
+         if(fden <= 0L)
+            continue;
+         t_fp = ws->d_xy_num / fden;
+         if(t_fp > 8192L) t_fp = 8192L;
+         side14 = dx * ws->rx_fp + dy * ws->ry_fp;
+         sv = (side14 >> 7) * t_fp;
+         u = 32 + ((sv >= 0L) ? (int)((sv + 524288L) >> 20) : -(int)((-sv + 524288L) >> 20));
+         if(u >= (int)ws->fc->sh_min_u && u <= (int)ws->fc->sh_max_u)
             return true;
       }
    }
@@ -1758,7 +1787,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
       }
    }
 
-   if(!opt_notex && (point_light_cnt > 0 || wall_shadow_cnt > 0))
+   if(!opt_notex && ((opt_lights && point_light_cnt > 0) || (opt_shadows && wall_shadow_cnt > 0)))
    {
       if(col_exact_hit_active)
       {
@@ -1771,12 +1800,20 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
       }
       else
       {
-         double dist64 = ((double)heightnumerator * 0.25) / (double)wallh;
-         double back_d = (dist64 > 3.0) ? (dist64 - 2.0) : (dist64 * 0.5);
-         los_x64 = (viewx >> 10) + FastRoundDouble(back_d * col_ray_kx);
-         los_y64 = (viewy >> 10) + FastRoundDouble(back_d * col_ray_ky);
-         w_x64 = (viewx >> 10) + FastRoundDouble(dist64 * col_ray_kx);
-         w_y64 = (viewy >> 10) + FastRoundDouble(dist64 * col_ray_ky);
+         long dist64_fp4 = (heightnumerator << 2) / (long)wallh;
+         long back_fp4;
+         long vx64 = viewx >> 10, vy64 = viewy >> 10;
+         long dx_w, dy_w, dx_l, dy_l;
+         if(dist64_fp4 > 65536L) dist64_fp4 = 65536L;
+         back_fp4 = (dist64_fp4 > 48L) ? (dist64_fp4 - 32L) : (dist64_fp4 >> 1);
+         dx_w = dist64_fp4 * col_ray_kx_fp;
+         dy_w = dist64_fp4 * col_ray_ky_fp;
+         dx_l = back_fp4 * col_ray_kx_fp;
+         dy_l = back_fp4 * col_ray_ky_fp;
+         w_x64   = vx64 + ((dx_w >= 0L) ? ((dx_w + 0x8000L) >> 16) : -((-dx_w + 0x8000L) >> 16));
+         w_y64   = vy64 + ((dy_w >= 0L) ? ((dy_w + 0x8000L) >> 16) : -((-dy_w + 0x8000L) >> 16));
+         los_x64 = vx64 + ((dx_l >= 0L) ? ((dx_l + 0x8000L) >> 16) : -((-dx_l + 0x8000L) >> 16));
+         los_y64 = vy64 + ((dy_l >= 0L) ? ((dy_l + 0x8000L) >> 16) : -((-dy_l + 0x8000L) >> 16));
          reach_tx = (int)(los_x64 >> 6);
          reach_ty = (int)(los_y64 >> 6);
          if((unsigned)reach_tx < (unsigned)mapwidth && (unsigned)reach_ty < (unsigned)mapheight &&
@@ -1785,14 +1822,17 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
             tileheight[reach_tx][reach_ty].special != CELL_DIAG45)
          {
             int k_back;
-            double try_d = back_d;
-            for(k_back = 0; k_back < 10 && try_d > 2.0; k_back++)
+            long try_fp4 = back_fp4;
+            for(k_back = 0; k_back < 10 && try_fp4 > 32L; k_back++)
             {
                int ntx, nty;
-               try_d -= 3.0;
-               if(try_d < 1.0) try_d = 1.0;
-               los_x64 = (viewx >> 10) + FastRoundDouble(try_d * col_ray_kx);
-               los_y64 = (viewy >> 10) + FastRoundDouble(try_d * col_ray_ky);
+               long tdx, tdy;
+               try_fp4 -= 48L;
+               if(try_fp4 < 16L) try_fp4 = 16L;
+               tdx = try_fp4 * col_ray_kx_fp;
+               tdy = try_fp4 * col_ray_ky_fp;
+               los_x64 = vx64 + ((tdx >= 0L) ? ((tdx + 0x8000L) >> 16) : -((-tdx + 0x8000L) >> 16));
+               los_y64 = vy64 + ((tdy >= 0L) ? ((tdy + 0x8000L) >> 16) : -((-tdy + 0x8000L) >> 16));
                ntx = (int)(los_x64 >> 6);
                nty = (int)(los_y64 >> 6);
                if((unsigned)ntx >= (unsigned)mapwidth || (unsigned)nty >= (unsigned)mapheight)
@@ -1808,10 +1848,10 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
             }
          }
       }
-      if(point_light_cnt > 0)
+      if(opt_lights && point_light_cnt > 0)
          has_col_light = HasPointLightNearCol(w_x64, w_y64, los_x64, los_y64, reach_tx, reach_ty, zbot, ztop);
-      if(wall_shadow_cnt > 0)
-         has_col_shadow = HasWallShadowNearCol(w_x64, w_y64, reach_tx, reach_ty);
+      if(opt_shadows && wall_shadow_cnt > 0)
+         has_col_shadow = HasWallShadowNearCol(w_x64, w_y64, reach_tx, reach_ty, zbot, ztop);
    }
 
    if(eff_shade >= 0 || col_dark_room)
@@ -1853,7 +1893,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
    prev_z = -32000;
    col = 0;
 
-   if(has_col_light && !has_col_shadow && !col_mirror_top && (!col_blend_tex || col_blend_level <= 0))
+   if(has_col_light && !has_col_shadow)
    {
       int z_t0 = (int)(z_fp >> 16);
       int z_t1 = (int)((z_fp + (long)(y_cur - y_start) * z_step) >> 16);
@@ -2014,22 +2054,63 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
    }
    else
    {
-      int row_top = (ztop - zbot > 64 || (ztop - col_z_tex_shift) > 64) ? (TILE_UNIT_HEIGHT * 2) : (ztop - col_z_tex_shift);
-      while(y_cur >= y_start)
+      int is_tall = (!col_z_tex_double && (ztop - zbot > 64 || (ztop - col_z_tex_shift) > 64)) ? 1 : 0;
+#ifdef USE_ASM
+      if (col_blend_level == 4 && !col_z_tex_double)
       {
-         int z_tex = (int)(z_fp >> 16);
-         if(z_tex != prev_z)
-         {
-            prev_z = z_tex;
-            col = SampleWallTex(tex, WallTexRow(z_tex, row_top), col_blend_tex, col_blend_level, slut, false);
-         }
-         *vmem = col;
-         vmem -= 80;
-         y_cur--;
-         z_fp += z_step;
+         if (!blend50_full_built)
+            BuildFullBlend50LUT();
+         AsmDrawWallBlend(vmem, y_cur - y_start + 1, z_fp, z_step, tex, col_blend_tex,
+                          slut ? slut : ident_lut, is_tall, &blend50_lut[0][0]);
       }
-      col_pl_wx = -999999L;
-      col_pl_wy = -999999L;
+      else
+#endif
+      {
+         int row_top = (ztop - zbot > 64 || (ztop - col_z_tex_shift) > 64) ? (TILE_UNIT_HEIGHT * 2) : (ztop - col_z_tex_shift);
+         int bl = col_blend_level;
+         boolean clamp_edge = (row_top > 64);
+#ifdef USE_ASM
+         if (!blend50_full_built)
+            BuildFullBlend50LUT();
+#endif
+         while(y_cur >= y_start)
+         {
+            int z_tex = (int)(z_fp >> 16);
+            if(z_tex != prev_z)
+            {
+               int row = (~z_tex) & 63;
+               byte c1, c2;
+               prev_z = z_tex;
+               if((clamp_edge || z_tex < 0) && (row == 0 || row == 63))
+                  row = (row == 0) ? 1 : 62;
+               c1 = tex[row];
+               c2 = col_blend_tex[row];
+               if(c1 != c2)
+               {
+#ifdef USE_ASM
+                  if(bl >= 8)      c1 = c2;
+                  else if(bl == 7) c1 = blend50_lut[c2][blend50_lut[c2][blend50_lut[c1][c2]]];
+                  else if(bl == 6) c1 = blend50_lut[c2][blend50_lut[c1][c2]];
+                  else if(bl == 5) c1 = blend50_lut[blend50_lut[c1][c2]][blend50_lut[c2][blend50_lut[c1][c2]]];
+                  else if(bl == 4) c1 = blend50_lut[c1][c2];
+                  else if(bl == 2) c1 = blend50_lut[c1][blend50_lut[c1][c2]];
+                  else if(bl == 1) c1 = blend50_lut[c1][blend50_lut[c1][blend50_lut[c1][c2]]];
+                  else             c1 = blend50_lut[blend50_lut[c1][c2]][blend50_lut[c1][blend50_lut[c1][c2]]];
+#else
+                  c1 = SampleWallTex(tex, row, col_blend_tex, bl, NULL, false);
+#endif
+               }
+               if(slut) c1 = slut[c1];
+               col = c1;
+            }
+            *vmem = col;
+            vmem -= 80;
+            y_cur--;
+            z_fp += z_step;
+         }
+         col_pl_wx = -999999L;
+         col_pl_wy = -999999L;
+      }
    }
 }
 
@@ -12058,6 +12139,7 @@ static boolean IsCamHeroVisible (void);
 static void BuildFrameShadows(void)
 {
         static const short sh_dir_ang[9] = { 90, 45, 0, 315, 270, 225, 180, 135, 0 };
+        static boolean sh_tiles_dirty = false;
         statobj_t *statptr;
         objtype *obj;
         int px0, px1, py0, py1, px, py;
@@ -12065,6 +12147,19 @@ static void BuildFrameShadows(void)
         floor_shadow_cnt = 0;
         wall_shadow_cnt = 0;
 
+        if (!opt_shadows)
+        {
+                if (sh_tiles_dirty)
+                {
+                        memset(floor_shadow_tile, 0, sizeof(floor_shadow_tile));
+                        memset(wall_shadow_tile, 0, sizeof(wall_shadow_tile));
+                        memset(ceil_shadow_tile, 0, sizeof(ceil_shadow_tile));
+                        sh_tiles_dirty = false;
+                }
+                return;
+        }
+
+        sh_tiles_dirty = true;
         memset(floor_shadow_tile, 0, sizeof(floor_shadow_tile));
         memset(wall_shadow_tile, 0, sizeof(wall_shadow_tile));
         memset(ceil_shadow_tile, 0, sizeof(ceil_shadow_tile));
@@ -12245,15 +12340,7 @@ static void OverlayFloorSpriteSpan(byte *dst, int count, long wx, long wy,
                         if (cached_fc->mask[idx >> 3] & (1 << (idx & 7)))
                         {
                                 byte col = cached_fc->pix[idx];
-                                if (col == SPR_SHADOW_IDX)
-                                {
-                                        if (!opt_shadows)
-                                        {
-                                                if (!wall_shade_built) BuildWallShadeLUT();
-                                                dst[xb] = shadow_lut[2][dst[xb]];
-                                        }
-                                }
-                                else
+                                if (col != SPR_SHADOW_IDX)
                                 {
                                         if (!cached_lamp)
                                         {
@@ -12619,7 +12706,7 @@ static void DrawTexturedFloor(void)
         memset(layer_has_clight, 0, sizeof(layer_has_clight));
         memset(layer_has_fshadow, 0, sizeof(layer_has_fshadow));
         memset(layer_has_cshadow, 0, sizeof(layer_has_cshadow));
-        if (floor_shadow_cnt > 0 && !opt_notex && floor_beg_y < viewheight && frame_floor_cnt > 0)
+        if (opt_shadows && floor_shadow_cnt > 0 && !opt_notex && floor_beg_y < viewheight && frame_floor_cnt > 0)
         {
                 int si, fi;
                 for (si = 0; si < floor_shadow_cnt; si++)
@@ -13097,6 +13184,7 @@ int     CalcRotate (objtype *ob)
 
 static int sprite_flip_v = 0;
 
+#if 0
 static void EmitClippedSpriteShadowRun(int lpix, int spr_wh, int y0, int y1)
 {
         byte *vmem = vbuf + y0 * 80 + (lpix >> 2);
@@ -13121,6 +13209,7 @@ static void EmitClippedSpriteShadowRun(int lpix, int spr_wh, int y0, int y1)
                 y0++;
         }
 }
+#endif
 
 static int spr_clip_ymin = 0;
 static int spr_clip_ymax = 64;
@@ -13254,7 +13343,7 @@ void ScaleShape (int xcenter, int shapenum, unsigned height)
                         if(shade>32) shade=32;
                         else if(shade<1) shade=1;
                         shade=32-shade;
-                        if(point_light_cnt > 0 && height > 0)
+                        if(opt_lights && point_light_cnt > 0 && height > 0)
                         {
                                 double dist64 = ((double)heightnumerator * 0.25) / (double)height;
                                 double tx_off = ((double)xcenter - (double)(viewwidth >> 1)) / (double)scale;
@@ -13349,12 +13438,7 @@ void ScaleShape (int xcenter, int shapenum, unsigned height)
                                                                         if(y_lo > pclip_bot) y_lo = pclip_bot;
                                                                         if(y_hi < y_lo)
                                                                         {
-                                                                                if (rawcol == SPR_SHADOW_IDX)
-                                                                                {
-                                                                                        if (!opt_shadows)
-                                                                                                EmitClippedSpriteShadowRun(lpix, (int)height, y_hi, y_lo);
-                                                                                }
-                                                                                else
+                                                                                if (rawcol != SPR_SHADOW_IDX)
                                                                                 {
 #ifdef SHADE_COUNT
                                                                                         col=curshades[rawcol];
@@ -13385,12 +13469,7 @@ void ScaleShape (int xcenter, int shapenum, unsigned height)
                                                                                 int draw_start = (scrstarty > pclip_top) ? scrstarty : pclip_top;
                                                                                 if(draw_start < draw_end)
                                                                                 {
-                                                                                        if (rawcol == SPR_SHADOW_IDX)
-                                                                                        {
-                                                                                                if (!opt_shadows)
-                                                                                                        EmitClippedSpriteShadowRun(lpix, (int)height, draw_start, draw_end);
-                                                                                        }
-                                                                                        else
+                                                                                        if (rawcol != SPR_SHADOW_IDX)
                                                                                         {
 #ifdef SHADE_COUNT
                                                                                                 col=curshades[rawcol];
@@ -13475,21 +13554,7 @@ void SimpleScaleShape (int xcenter, int shapenum, unsigned height)
                                                         if(scrstarty<0) scrstarty=0;
                                                         if(screndy>viewheight) screndy=viewheight,j=endy;
 
-                                                        if(col == SPR_SHADOW_IDX)
-                                                        {
-                                                                if(!opt_shadows)
-                                                                {
-                                                                        if(!wall_shade_built) BuildWallShadeLUT();
-                                                                        VGAREADMAP((byte)(lpix & 3));
-                                                                        while(scrstarty<screndy)
-                                                                        {
-                                                                                *vmem=shadow_lut[2][*vmem];
-                                                                                vmem+=80;
-                                                                                scrstarty++;
-                                                                        }
-                                                                }
-                                                        }
-                                                        else
+                                                        if(col != SPR_SHADOW_IDX)
                                                         {
                                                                 while(scrstarty<screndy)
                                                                 {
@@ -13705,7 +13770,7 @@ static void DrawLockedRotShape (fixed wx, fixed wy, short wz, int shapenum, byte
                         if (shade > 32) shade = 32;
                         else if (shade < 1) shade = 1;
                         shade = (byte)(32 - shade);
-                        if (point_light_cnt > 0)
+                        if (opt_lights && point_light_cnt > 0)
                         {
                                 long cx64 = FastRoundDouble((wx_z0 + t * (wx_z1 - wx_z0)) / inv_z);
                                 long cy64 = FastRoundDouble((wy_z0 + t * (wy_z1 - wy_z0)) / inv_z);
@@ -13754,12 +13819,7 @@ static void DrawLockedRotShape (fixed wx, fixed wy, short wz, int shapenum, byte
                                                         if (y_lo > pclip_bot) y_lo = pclip_bot;
                                                         if (y_hi < y_lo)
                                                         {
-                                                                if (rawcol == SPR_SHADOW_IDX)
-                                                                {
-                                                                        if (!opt_shadows)
-                                                                                EmitClippedSpriteShadowRun(lpix, (int)col_wh, y_hi, y_lo);
-                                                                }
-                                                                else
+                                                                if (rawcol != SPR_SHADOW_IDX)
                                                                 {
 #ifdef SHADE_COUNT
                                                                         col = curshades[rawcol];
@@ -13790,12 +13850,7 @@ static void DrawLockedRotShape (fixed wx, fixed wy, short wz, int shapenum, byte
                                                                 int draw_start = (scrstarty > pclip_top) ? scrstarty : pclip_top;
                                                                 if (draw_start < draw_end)
                                                                 {
-                                                                        if (rawcol == SPR_SHADOW_IDX)
-                                                                        {
-                                                                                if (!opt_shadows)
-                                                                                        EmitClippedSpriteShadowRun(lpix, (int)col_wh, draw_start, draw_end);
-                                                                        }
-                                                                        else
+                                                                        if (rawcol != SPR_SHADOW_IDX)
                                                                         {
 #ifdef SHADE_COUNT
                                                                                 col = curshades[rawcol];
@@ -13893,7 +13948,7 @@ static void DrawPanelSpriteSlice (const panel_spr_col_t *ps)
                                 shade += 6;
                                 if (shade > 32) shade = 32;
                         }
-                        if (point_light_cnt > 0)
+                        if (opt_lights && point_light_cnt > 0)
                         {
                                 long px64 = ((long)ps->tx << 6) + 32L;
                                 long py64 = ((long)ps->ty << 6) + 32L;
@@ -13973,23 +14028,7 @@ static void DrawPanelSpriteSlice (const panel_spr_col_t *ps)
                                 if (screndy > pclip_bot) screndy = pclip_bot;
                                 col = ((byte *)shape)[newstart + j];
                                 if (col == SPR_SHADOW_IDX)
-                                {
-                                        byte *vmem;
-                                        if (opt_shadows) continue;
-                                        if (!wall_shade_built) BuildWallShadeLUT();
-                                        VGAREADMAP((byte)(lpix & 3));
-                                        vmem = vbuf + scrstarty * 80 + (lpix >> 2);
-                                        for (y = scrstarty; y < screndy; y++)
-                                        {
-                                                if (!row_drawn[y])
-                                                {
-                                                        row_drawn[y] = 1;
-                                                        *vmem = shadow_lut[2][*vmem];
-                                                }
-                                                vmem += 80;
-                                        }
                                         continue;
-                                }
                                 if (curshades) col = curshades[col];
                                 {
                                         byte *vmem = vbuf + scrstarty * 80 + (lpix >> 2);
@@ -14115,7 +14154,7 @@ static void DrawHorizSpriteSlice (const panel_spr_col_t *ps)
                                 shade += 6;
                                 if (shade > 32) shade = 32;
                         }
-                        if (point_light_cnt > 0)
+                        if (opt_lights && point_light_cnt > 0)
                         {
                                 long px64 = ((long)ps->tx << 6) + 32L;
                                 long py64 = ((long)ps->ty << 6) + 32L;
@@ -14177,15 +14216,7 @@ static void DrawHorizSpriteSlice (const panel_spr_col_t *ps)
                                 {
                                         byte col = fc->pix[idx];
                                         if (col == SPR_SHADOW_IDX)
-                                        {
-                                                if (!opt_shadows)
-                                                {
-                                                        if (!wall_shade_built) BuildWallShadeLUT();
-                                                        VGAREADMAP((byte)(lpix & 3));
-                                                        *vmem = shadow_lut[2][*vmem];
-                                                }
                                                 continue;
-                                        }
                                         if (front_shades) col = front_shades[col];
                                         if (opt_shadows && ps->shapenum != 5 && ps->shapenum != 6 &&
                                             ps->shapenum != 16 && ps->shapenum != 437 &&
@@ -14252,15 +14283,7 @@ static void DrawHorizSpriteSlice (const panel_spr_col_t *ps)
                                                 byte col = fc->pix[idx];
                                                 byte *sh_lut;
                                                 if (col == SPR_SHADOW_IDX)
-                                                {
-                                                        if (!opt_shadows)
-                                                        {
-                                                                if (!wall_shade_built) BuildWallShadeLUT();
-                                                                VGAREADMAP((byte)(lpix & 3));
-                                                                *vmem = shadow_lut[2][*vmem];
-                                                        }
                                                         continue;
-                                                }
                                                 sh_lut = (k == 0 && s0 > 1e-4) ? front_shades : side_shades;
                                                 if (sh_lut) col = sh_lut[col];
                                                 if (opt_shadows && ps->shapenum != 5 && ps->shapenum != 6 &&
@@ -14352,18 +14375,29 @@ void DrawScaleds (void)
                 visptr->rot_lock = statptr->rot_lock;
                 visptr->split_y = 0;
                 visptr->split_fz = 0;
-                if (opt_high_ceil && statptr->z_mode != 1 &&
+                if (statptr->z_mode != 1 &&
                     (is_lamp || statptr->z_mode == 3 ||
                      (GetCustomSpriteFlags(statptr->shapenum) & SPR_ANIM_LIGHT)))
                 {
-                        int spy = FindLampSpriteSplitRow(eff_shape);
-                        if (spy > 0)
+                        boolean lights_on = (opt_lights && point_light_cnt > 0);
+                        if (opt_high_ceil || lights_on)
                         {
-                                short fz_bot = GetSpriteSupportZ(statptr->wx, statptr->wy, 1, false);
-                                if (sz > fz_bot)
+                                int spy = FindLampSpriteSplitRow(eff_shape);
+                                if (spy > 0)
                                 {
-                                        visptr->split_y = (byte)spy;
-                                        visptr->split_fz = fz_bot;
+                                        short fz_bot = opt_high_ceil
+                                                       ? GetSpriteSupportZ(statptr->wx, statptr->wy, 1, false)
+                                                       : sz;
+                                        if (opt_high_ceil && sz > fz_bot)
+                                        {
+                                                visptr->split_y = (byte)spy;
+                                                visptr->split_fz = fz_bot;
+                                        }
+                                        else if (lights_on)
+                                        {
+                                                visptr->split_y = (byte)spy;
+                                                visptr->split_fz = -32000;
+                                        }
                                 }
                         }
                 }
@@ -14499,10 +14533,13 @@ void DrawScaleds (void)
                                 cur_sprite_z = farthest->ent_z;
                                 ScaleShape(farthest->viewx, farthest->shapenum, farthest->viewheight);
 
-                                spr_clip_ymin = (int)farthest->split_y;
-                                spr_clip_ymax = 64;
-                                cur_sprite_z = farthest->split_fz;
-                                ScaleShape(farthest->viewx, farthest->shapenum, farthest->viewheight);
+                                if (!(opt_lights && point_light_cnt > 0) && farthest->split_fz != -32000)
+                                {
+                                        spr_clip_ymin = (int)farthest->split_y;
+                                        spr_clip_ymax = 64;
+                                        cur_sprite_z = farthest->split_fz;
+                                        ScaleShape(farthest->viewx, farthest->shapenum, farthest->viewheight);
+                                }
 
                                 spr_clip_ymin = 0;
                                 spr_clip_ymax = 64;
@@ -14828,7 +14865,7 @@ void AsmRefresh()
     panel_spr_cnt = 0;
     BuildFrameShadows();
 
-    if (point_light_cnt > 0)
+    if (opt_lights && point_light_cnt > 0)
         BuildRayAngleLUTs();
 
     for(pixx=0;pixx<viewwidth;pixx++)
@@ -14841,11 +14878,11 @@ void AsmRefresh()
         while (angl < 0) angl += FINEANGLES;
         while (angl >= FINEANGLES) angl -= FINEANGLES;
 
-        if (point_light_cnt > 0)
+        if (opt_lights && point_light_cnt > 0)
         {
-            double inv_cp = ray_inv_cosp_lut[pixx];
-            col_ray_kx = ray_cos_lut[angl] * inv_cp;
-            col_ray_ky = -ray_sin_lut[angl] * inv_cp;
+            long inv_cp_fp = ray_inv_cosp_fp[pixx];
+            col_ray_kx_fp = (ray_cos_fp[angl] * inv_cp_fp) >> 12;
+            col_ray_ky_fp = -((ray_sin_fp[angl] * inv_cp_fp) >> 12);
         }
 
         col_uncov_top = 0;

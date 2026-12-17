@@ -76,6 +76,87 @@ _AsmDrawWallFast proc near
 _AsmDrawWallFast endp
 
 ;============================================================================
+; void __cdecl AsmDrawWallBlend(byte *vmem, int count, long z_fp, long z_step,
+;                               const byte *tex, const byte *btex,
+;                               const byte *slut, int is_tall,
+;                               const byte *blend_lut)
+;============================================================================
+public _AsmDrawWallBlend
+_AsmDrawWallBlend proc near
+        push    ebx
+        push    esi
+        push    edi
+        push    ebp
+
+        mov     ecx, [esp + 24]         ; count
+        test    ecx, ecx
+        jle     @@dwb_done
+
+        mov     edi, [esp + 20]         ; vmem
+        mov     edx, [esp + 28]         ; z_fp
+        mov     esi, [esp + 36]         ; tex
+        mov     ebp, [esp + 40]         ; btex
+        mov     ebx, [esp + 44]         ; slut (always non-NULL)
+        mov     eax, [esp + 48]         ; is_tall
+        test    eax, eax
+        jnz     @@dwb_tall
+
+@@dwb_norm:
+        mov     eax, edx
+        sar     eax, 16
+        not     eax
+        and     eax, 63
+        movzx   ecx, byte ptr [esi + eax]
+        shl     ecx, 8
+        movzx   eax, byte ptr [ebp + eax]
+        or      ecx, eax
+        add     ecx, [esp + 52]         ; blend_lut
+        movzx   eax, byte ptr [ecx]
+        mov     al, [ebx + eax]
+        mov     [edi], al
+        sub     edi, 80
+        add     edx, [esp + 32]         ; z_step
+        dec     dword ptr [esp + 24]
+        jnz     @@dwb_norm
+        jmp     @@dwb_done
+
+@@dwb_tall:
+        mov     eax, edx
+        sar     eax, 16
+        not     eax
+        and     eax, 63
+        jz      @@dwb_r1
+        cmp     eax, 63
+        je      @@dwb_r62
+        jmp     @@dwb_tdraw
+@@dwb_r1:
+        mov     eax, 1
+        jmp     @@dwb_tdraw
+@@dwb_r62:
+        mov     eax, 62
+@@dwb_tdraw:
+        movzx   ecx, byte ptr [esi + eax]
+        shl     ecx, 8
+        movzx   eax, byte ptr [ebp + eax]
+        or      ecx, eax
+        add     ecx, [esp + 52]         ; blend_lut
+        movzx   eax, byte ptr [ecx]
+        mov     al, [ebx + eax]
+        mov     [edi], al
+        sub     edi, 80
+        add     edx, [esp + 32]         ; z_step
+        dec     dword ptr [esp + 24]
+        jnz     @@dwb_tall
+
+@@dwb_done:
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ebx
+        ret
+_AsmDrawWallBlend endp
+
+;============================================================================
 ; void __cdecl AsmDrawVaultSpan(byte *vmem, int count, long z_fp, long z_step,
 ;                               long v_fp, long v_step, const byte *tex_base,
 ;                               const byte *slut, int mode)
