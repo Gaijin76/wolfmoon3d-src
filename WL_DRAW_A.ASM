@@ -23,7 +23,9 @@ _AsmDrawWallFast proc near
 
         mov     edi, [esp + 20]         ; vmem
         mov     edx, [esp + 28]         ; z_fp
+        not     edx                     ; ~(z_fp) = -1 - z_fp
         mov     ebp, [esp + 32]         ; z_step
+        neg     ebp                     ; -z_step -> add edx, ebp == ~(z_fp + z_step)
         mov     esi, [esp + 36]         ; tex
         mov     ebx, [esp + 40]         ; slut (always non-NULL)
         mov     eax, [esp + 44]         ; is_tall
@@ -32,22 +34,21 @@ _AsmDrawWallFast proc near
 
 @@dw_norm:
         mov     eax, edx
+        add     edx, ebp
         sar     eax, 16
-        not     eax
         and     eax, 63
+        dec     ecx
         mov     al, [esi + eax]
         mov     al, [ebx + eax]
         mov     [edi], al
-        sub     edi, 320
-        add     edx, ebp
-        dec     ecx
+        lea     edi, [edi - 320]
         jnz     @@dw_norm
         jmp     @@dw_done
 
 @@dw_tall:
         mov     eax, edx
+        add     edx, ebp
         sar     eax, 16
-        not     eax
         and     eax, 63
         jz      @@dw_r1
         cmp     eax, 63
@@ -63,7 +64,6 @@ _AsmDrawWallFast proc near
         mov     al, [ebx + eax]
         mov     [edi], al
         sub     edi, 320
-        add     edx, ebp
         dec     ecx
         jnz     @@dw_tall
 

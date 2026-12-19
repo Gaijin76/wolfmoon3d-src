@@ -781,9 +781,10 @@ static boolean IsPixOccludedByColSocc(int x, int spr_wh, int y)
 
 static void EmitClippedSpriteRun(int lpix, int spr_wh, byte col, int y0, int y1)
 {
-   byte *vmem = vbuf + y0 * 320 + lpix;
-   if(col_socc_cnt[lpix] == 0)
+   int n = col_socc_cnt[lpix];
+   if(n == 0)
    {
+      byte *vmem = vbuf + y0 * 320 + lpix;
       while(y0 < y1)
       {
          *vmem = col;
@@ -792,12 +793,67 @@ static void EmitClippedSpriteRun(int lpix, int spr_wh, byte col, int y0, int y1)
       }
       return;
    }
-   while(y0 < y1)
    {
-      if(!IsPixOccludedByColSocc(lpix, spr_wh, y0))
-         *vmem = col;
-      vmem += 320;
-      y0++;
+      int seg_a[16], seg_b[16];
+      int scnt = 1, k, i;
+      seg_a[0] = y0;
+      seg_b[0] = y1;
+      for(k = 0; k < n && scnt > 0; k++)
+      {
+         int oy0, oy1;
+         if(col_socc[lpix][k].wh <= spr_wh)
+            continue;
+         oy0 = (int)col_socc[lpix][k].ytop;
+         oy1 = (int)col_socc[lpix][k].ybot;
+         for(i = 0; i < scnt; )
+         {
+            int a = seg_a[i], b = seg_b[i];
+            if(oy1 <= a || oy0 >= b)
+            {
+               i++;
+               continue;
+            }
+            if(oy0 <= a && oy1 >= b)
+            {
+               seg_a[i] = seg_a[scnt - 1];
+               seg_b[i] = seg_b[scnt - 1];
+               scnt--;
+               continue;
+            }
+            if(oy0 <= a)
+            {
+               seg_a[i] = oy1;
+               i++;
+            }
+            else if(oy1 >= b)
+            {
+               seg_b[i] = oy0;
+               i++;
+            }
+            else
+            {
+               seg_b[i] = oy0;
+               if(scnt < 16)
+               {
+                  seg_a[scnt] = oy1;
+                  seg_b[scnt] = b;
+                  scnt++;
+               }
+               i++;
+            }
+         }
+      }
+      for(i = 0; i < scnt; i++)
+      {
+         int yy = seg_a[i], ye = seg_b[i];
+         byte *vmem = vbuf + yy * 320 + lpix;
+         while(yy < ye)
+         {
+            *vmem = col;
+            vmem += 320;
+            yy++;
+         }
+      }
    }
 }
 
@@ -14597,6 +14653,8 @@ int     CalcRotate (objtype *ob)
 
 
 static byte sprite_flip_x = 0;
+static long cur_sprite_wx = 0, cur_sprite_wy = 0;
+static boolean cur_sprite_has_wpos = false;
 
 #define COL_SPR_TOP_H   12
 #define COL_SPR_MID_Y0  20
@@ -14848,13 +14906,23 @@ void ScaleShape (int xcenter, int shapenum, unsigned height)
                         shade=32-shade;
                         if(opt_lights && frame_pl_vis_any && height > 0)
                         {
-                                double dist64 = ((double)heightnumerator * 0.25) / (double)height;
-                                double tx_off = ((double)xcenter - (double)(viewwidth >> 1)) / (double)scale;
-                                double cos_v = (double)viewcos / 65536.0;
-                                double sin_v = (double)viewsin / 65536.0;
-                                long sx64 = (viewx >> 10) + (long)(dist64 * (cos_v + tx_off * sin_v));
-                                long sy64 = (viewy >> 10) + (long)(dist64 * (-sin_v + tx_off * cos_v));
-                                int boost = EvalPointLightBoost(sx64, sy64, (long)(cur_sprite_z + 32), (int)(sx64 >> 6), (int)(sy64 >> 6));
+                                long sx64, sy64;
+                                int boost;
+                                if(cur_sprite_has_wpos)
+                                {
+                                        sx64 = cur_sprite_wx >> 10;
+                                        sy64 = cur_sprite_wy >> 10;
+                                }
+                                else
+                                {
+                                        long dist64 = (heightnumerator >> 2) / (long)height;
+                                        long tx_fp = (((long)(xcenter - (viewwidth >> 1))) << 10) / (long)scale;
+                                        long dir_x = (viewcos >> 6) + ((tx_fp * (viewsin >> 6)) >> 10);
+                                        long dir_y = -(viewsin >> 6) + ((tx_fp * (viewcos >> 6)) >> 10);
+                                        sx64 = (viewx >> 10) + ((dist64 * dir_x) >> 10);
+                                        sy64 = (viewy >> 10) + ((dist64 * dir_y) >> 10);
+                                }
+                                boost = EvalPointLightBoost(sx64, sy64, (long)(cur_sprite_z + 32), (int)(sx64 >> 6), (int)(sy64 >> 6));
                                 if(boost > 0)
                                 {
                                         int ns = (int)shade - boost * 9;
@@ -15010,13 +15078,23 @@ static void ScaleTallColumnShape (int xcenter, int shapenum, unsigned height, sh
         shade = (byte)(32 - shade);
         if (opt_lights && frame_pl_vis_any && height > 0)
         {
-                double dist64 = ((double)heightnumerator * 0.25) / (double)height;
-                double tx_off = ((double)xcenter - (double)(viewwidth >> 1)) / (double)scale;
-                double cos_v = (double)viewcos / 65536.0;
-                double sin_v = (double)viewsin / 65536.0;
-                long sx64 = (viewx >> 10) + (long)(dist64 * (cos_v + tx_off * sin_v));
-                long sy64 = (viewy >> 10) + (long)(dist64 * (-sin_v + tx_off * cos_v));
-                int boost = EvalPointLightBoost(sx64, sy64, (long)(base_z + 32), (int)(sx64 >> 6), (int)(sy64 >> 6));
+                long sx64, sy64;
+                int boost;
+                if (cur_sprite_has_wpos)
+                {
+                        sx64 = cur_sprite_wx >> 10;
+                        sy64 = cur_sprite_wy >> 10;
+                }
+                else
+                {
+                        long dist64 = (heightnumerator >> 2) / (long)height;
+                        long tx_fp = (((long)(xcenter - (viewwidth >> 1))) << 10) / (long)scale;
+                        long dir_x = (viewcos >> 6) + ((tx_fp * (viewsin >> 6)) >> 10);
+                        long dir_y = -(viewsin >> 6) + ((tx_fp * (viewcos >> 6)) >> 10);
+                        sx64 = (viewx >> 10) + ((dist64 * dir_x) >> 10);
+                        sy64 = (viewy >> 10) + ((dist64 * dir_y) >> 10);
+                }
+                boost = EvalPointLightBoost(sx64, sy64, (long)(base_z + 32), (int)(sx64 >> 6), (int)(sy64 >> 6));
                 if (boost > 0)
                 {
                         int ns = (int)shade - boost * 9;
@@ -16275,6 +16353,9 @@ void DrawScaleds (void)
                         //
                         cur_sprite_z = farthest->ent_z;
                         sprite_flip_x = farthest->flip_x;
+                        cur_sprite_wx = farthest->wx;
+                        cur_sprite_wy = farthest->wy;
+                        cur_sprite_has_wpos = true;
                         if (farthest->rot_lock > 0)
                         {
                                 DrawLockedRotShape(farthest->wx, farthest->wy, farthest->ent_z,
@@ -16307,6 +16388,7 @@ void DrawScaleds (void)
                         {
                                 ScaleShape(farthest->viewx,farthest->shapenum,farthest->viewheight);
                         }
+                        cur_sprite_has_wpos = false;
                         sprite_flip_x = 0;
                         cur_sprite_z = 0;
 
@@ -18888,6 +18970,7 @@ void    ThreeDRefresh (void)
 #ifndef REMDEBUG
                 if (fpscounter)
                 {
+                        boolean fps_redraw = vl_hud_dirty;
                         fps_frames++;
                         fps_time += (int)real_frame_tics;
 
@@ -18899,18 +18982,33 @@ void    ThreeDRefresh (void)
                                 fps_ms = (int)ms_avg;
                                 fps_frames = 0;
                                 fps_time = 0;
+                                fps_redraw = true;
                         }
-                        fontnumber = 0;
-                        SETFONTCOLOR(7,127);
-                        PrintX=4; PrintY=190;
-                        VWB_Bar(2,189,86,10,bordercol);
-                        US_PrintSigned(fps);
-                        US_Print("fps ");
-                        US_PrintSigned(fps_ms > 0 ? fps_ms : ((fps > 0) ? (1000 / fps) : 0));
-                        US_Print("ms");
+                        if (fps_redraw)
+                        {
+                                boolean was_dirty = vl_hud_dirty;
+                                fontnumber = 0;
+                                SETFONTCOLOR(7,127);
+                                PrintX=4; PrintY=190;
+                                VWB_Bar(2,189,86,10,bordercol);
+                                US_PrintSigned(fps);
+                                US_Print("fps ");
+                                US_PrintSigned(fps_ms > 0 ? fps_ms : ((fps > 0) ? (1000 / fps) : 0));
+                                US_Print("ms");
+                                vl_hud_dirty = was_dirty;
+                                if (!was_dirty)
+                                        VL_PresentRect(2, 189, 86, 10);
+                        }
                 }
 #endif
-                VL_PresentScreen();
+                if (vl_hud_dirty)
+                        VL_PresentScreen();
+                else
+                {
+                        VL_PresentView(screenofs, viewwidth, viewheight);
+                        if (automap_mode == 1)
+                                VL_PresentRect(240, 164, 68, 34);
+                }
         }
         }
 #if PROFILE_WOLF

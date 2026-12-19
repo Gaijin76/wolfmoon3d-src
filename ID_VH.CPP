@@ -35,6 +35,7 @@ void VW_DrawPropString (char *string)
 	int		width,step,height,i;
 	byte	*source, *dest, *origdest;
 	byte	ch;
+	vl_hud_dirty = true;
 
 	font = (fontstruct *)grsegs[STARTFONT+fontnumber];
 	height = bufferheight = font->height;

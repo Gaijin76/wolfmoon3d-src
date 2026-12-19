@@ -20,6 +20,7 @@ byte *vdisp=(byte *)0xa0000;
 unsigned linewidth=320;
 
 boolean		screenfaded;
+boolean		vl_hud_dirty = true;
 unsigned bordercolor;
 
 byte		palette1[256][3], palette2[256][3];
@@ -58,11 +59,13 @@ void	VL_SetVGAPlaneMode (void)
 	vbuf = vram_backbuf;
 	vdisp = (byte *)0xa0000;
 	linewidth = 320;
+	vl_hud_dirty = true;
 	memset(vram_backbuf, 0, sizeof(vram_backbuf));
 }
 
 void	VL_PresentScreen (void)
 {
+	vl_hud_dirty = false;
 	_asm {
 		lea esi, vram_backbuf
 		mov edi, 0a0000h
@@ -70,6 +73,65 @@ void	VL_PresentScreen (void)
 		cld
 		rep movsd
 	}
+}
+
+void	VL_PresentRect (int x, int y, int width, int height)
+{
+	int x1, y1, dwords, row;
+	unsigned ofs;
+	if (width <= 0 || height <= 0)
+		return;
+	if (x < 0) { width += x; x = 0; }
+	if (y < 0) { height += y; y = 0; }
+	x1 = x + width;
+	y1 = y + height;
+	if (x1 > 320) x1 = 320;
+	if (y1 > 200) y1 = 200;
+	x &= ~3;
+	x1 = (x1 + 3) & ~3;
+	if (x1 > 320) x1 = 320;
+	width = x1 - x;
+	height = y1 - y;
+	if (width <= 0 || height <= 0)
+		return;
+	ofs = (unsigned)(y * 320 + x);
+	if (width == 320)
+	{
+		dwords = height * 80;
+		_asm {
+			lea esi, vram_backbuf
+			add esi, ofs
+			mov edi, 0a0000h
+			add edi, ofs
+			mov ecx, dwords
+			cld
+			rep movsd
+		}
+		return;
+	}
+	dwords = width >> 2;
+	for (row = 0; row < height; row++, ofs += 320)
+	{
+		_asm {
+			lea esi, vram_backbuf
+			add esi, ofs
+			mov edi, 0a0000h
+			add edi, ofs
+			mov ecx, dwords
+			cld
+			rep movsd
+		}
+	}
+}
+
+void	VL_PresentView (unsigned ofs, int width, int height)
+{
+	if (vl_hud_dirty)
+	{
+		VL_PresentScreen ();
+		return;
+	}
+	VL_PresentRect ((int)(ofs % 320), (int)(ofs / 320), width, height);
 }
 
 /*
@@ -329,6 +391,7 @@ byte	rightmasks[4] = {1,3,7,15};
 
 void VL_Plot (int x, int y, int color)
 {
+	vl_hud_dirty = true;
 	vbuf[y*linewidth+x]=(byte)color;
 }
 
@@ -343,6 +406,7 @@ void VL_Plot (int x, int y, int color)
 
 void VL_Hlin (unsigned x, unsigned y, unsigned width, int color)
 {
+	vl_hud_dirty = true;
 	if (width > 0)
 		memset(vbuf+y*linewidth+x, color, width);
 }
@@ -360,6 +424,7 @@ void VL_Vlin (int x, int y, int height, int color)
 {
 	byte *dest;
 
+	vl_hud_dirty = true;
 	dest = vbuf+y*linewidth+x;
 
 	while (height--)
@@ -384,6 +449,7 @@ void VL_Bar (int x, int y, int width, int height, int color)
 
 	if (width <= 0 || height <= 0)
 		return;
+	vl_hud_dirty = true;
 
 	dest = vbuf+y*linewidth+x;
 	if (width == (int)linewidth)
@@ -456,6 +522,7 @@ void VL_MemToScreen (byte *source, int width, int height, int x, int y)
 	int pwidth = width >> 2;
 	int planesize = pwidth * height;
 	byte *dstbase = vbuf + y * linewidth + x;
+	vl_hud_dirty = true;
 
 	for (p = 0; p < 4; p++)
 	{
@@ -486,6 +553,7 @@ void VL_LatchToScreen (unsigned source, int width, int height, int x, int y)
 	byte *dest=vbuf+y*linewidth+x;
 	byte *src=latch_mem+source;
 	int row;
+	vl_hud_dirty = true;
 
 	for (row = 0; row < height; row++)
 	{
@@ -511,6 +579,7 @@ void VL_ScreenToScreen (byte *source, byte *dest,int width, int height)
 
 	if (width <= 0 || height <= 0)
 		return;
+	vl_hud_dirty = true;
 	if (width == (int)linewidth)
 	{
 		memcpy(dest, source, (unsigned)(width * height));
