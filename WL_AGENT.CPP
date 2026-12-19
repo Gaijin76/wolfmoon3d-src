@@ -242,11 +242,7 @@ void StatusDrawPic (unsigned x, unsigned y, unsigned picnum)
 
         temp = vbuf;
 
-        vbuf = (byte *)(0xa0000 + PAGE1START+(200-STATUSLINES)*SCREENWIDTH);
-        LatchDrawPic (x,y,picnum);
-        vbuf = (byte *)(0xa0000 + PAGE2START+(200-STATUSLINES)*SCREENWIDTH);
-        LatchDrawPic (x,y,picnum);
-        vbuf = (byte *)(0xa0000 + PAGE3START+(200-STATUSLINES)*SCREENWIDTH);
+        vbuf = vram_backbuf + (200-STATUSLINES)*SCREENWIDTH;
         LatchDrawPic (x,y,picnum);
 
         vbuf = temp;
@@ -1897,7 +1893,7 @@ static void ExecuteTeleport (int dx, int dy, byte fizzle)
                 FinishPaletteShifts ();
                 vbuf += screenofs;
                 VW_Bar (0, 0, viewwidth, viewheight, 167);
-                FizzleFade ((long)vbuf - 0xa0000, (long)vdisp - 0xa0000 + screenofs,
+                FizzleFade (screenofs, screenofs,
                             viewwidth, viewheight, 28, false);
                 vbuf -= screenofs;
                 fizzlein = true;
@@ -2457,6 +2453,22 @@ static boolean IsCamPosSafe (long x, long y, short eye_z, short *min_ceil, short
         return true;
 }
 
+static boolean IsCamTileOpen (int cx, int cy, short ob_z)
+{
+        short n_cz;
+        if (cx < 0 || cx >= mapwidth || cy < 0 || cy >= mapheight)
+                return false;
+        if (tilemap[cx][cy] != 0 &&
+            (!(tilemap[cx][cy] & 0x80) || doorposition[tilemap[cx][cy] & 0x7f] < 0x8000))
+                return false;
+        if (tileheight[cx][cy].special == CELL_PILLAR)
+                return false;
+        if (opt_high_ceil && (tileheight[cx][cy].flags & TH_SKY))
+                return true;
+        n_cz = opt_high_ceil ? tileheight[cx][cy].ceilz : TILE_UNIT_HEIGHT;
+        return (n_cz - ob_z >= 56);
+}
+
 static void UpdateThirdPersonCamera (objtype *ob)
 {
         short dt = (short)(tics > 0 ? tics : 1);
@@ -2467,62 +2479,27 @@ static void UpdateThirdPersonCamera (objtype *ob)
 
         if (opt_thirdperson &&
             tx > 0 && tx < mapwidth - 1 && ty > 0 && ty < mapheight - 1 &&
-            tilemap[tx][ty] == 0 && !(tileheight[tx][ty].flags & TH_ARCH_CUTOUT))
+            IsCamTileOpen(tx, ty, ob->z))
         {
-                boolean sky = opt_high_ceil && ((tileheight[tx][ty].flags & TH_SKY) != 0);
-                short cur_cz = opt_high_ceil ? tileheight[tx][ty].ceilz : TILE_UNIT_HEIGHT;
-                if (sky || (cur_cz - ob->z >= 64))
+                boolean pinched_x = !IsCamTileOpen(tx - 1, ty, ob->z) && !IsCamTileOpen(tx + 1, ty, ob->z);
+                boolean pinched_y = !IsCamTileOpen(tx, ty - 1, ob->z) && !IsCamTileOpen(tx, ty + 1, ob->z);
+                if (!pinched_x && !pinched_y)
                 {
-                        boolean has_room_3x3 = false;
+                        boolean has_room_2x2 = false;
                         int bx0, by0;
-                        for (bx0 = tx - 2; bx0 <= tx && !has_room_3x3; bx0++)
+                        for (bx0 = tx - 1; bx0 <= tx && !has_room_2x2; bx0++)
                         {
-                                for (by0 = ty - 2; by0 <= ty && !has_room_3x3; by0++)
+                                for (by0 = ty - 1; by0 <= ty && !has_room_2x2; by0++)
                                 {
-                                        int ix, iy, ok_cnt = 0;
-                                        if (bx0 < 1 || by0 < 1 || bx0 + 2 >= mapwidth - 1 || by0 + 2 >= mapheight - 1)
-                                                continue;
-                                        for (ix = 0; ix < 3; ix++)
-                                        {
-                                                for (iy = 0; iy < 3; iy++)
-                                                {
-                                                        int cx = bx0 + ix, cy = by0 + iy;
-                                                        short n_cz = opt_high_ceil ? tileheight[cx][cy].ceilz : TILE_UNIT_HEIGHT;
-                                                        if (tilemap[cx][cy] == 0 &&
-                                                            !(tileheight[cx][cy].flags & TH_ARCH_CUTOUT) &&
-                                                            ((opt_high_ceil && (tileheight[cx][cy].flags & TH_SKY)) ||
-                                                             (n_cz - ob->z >= 64)))
-                                                                ok_cnt++;
-                                                }
-                                        }
-                                        if (ok_cnt >= 8)
-                                                has_room_3x3 = true;
+                                        if (IsCamTileOpen(bx0, by0, ob->z) &&
+                                            IsCamTileOpen(bx0 + 1, by0, ob->z) &&
+                                            IsCamTileOpen(bx0, by0 + 1, ob->z) &&
+                                            IsCamTileOpen(bx0 + 1, by0 + 1, ob->z))
+                                                has_room_2x2 = true;
                                 }
                         }
-                        if (has_room_3x3)
-                        {
-                                boolean tight_adj = false;
-                                int dx_n, dy_n;
-                                for (dx_n = -1; dx_n <= 1 && !tight_adj; dx_n++)
-                                {
-                                        for (dy_n = -1; dy_n <= 1; dy_n++)
-                                        {
-                                                int ntx, nty;
-                                                short n_cz;
-                                                if ((dx_n && dy_n) || (!dx_n && !dy_n))
-                                                        continue;
-                                                ntx = tx + dx_n;
-                                                nty = ty + dy_n;
-                                                n_cz = opt_high_ceil ? tileheight[ntx][nty].ceilz : TILE_UNIT_HEIGHT;
-                                                if (tilemap[ntx][nty] == 0 &&
-                                                    !(opt_high_ceil && (tileheight[ntx][nty].flags & TH_SKY)) &&
-                                                    (n_cz - ob->z < 64))
-                                                        tight_adj = true;
-                                        }
-                                }
-                                if (!tight_adj)
-                                        in_hall = true;
-                        }
+                        if (has_room_2x2)
+                                in_hall = true;
                 }
         }
 

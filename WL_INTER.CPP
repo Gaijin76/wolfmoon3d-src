@@ -929,11 +929,8 @@ void LevelCompleted (void)
 
         VW_FadeOut ();
         temp = vbuf;
-        for (i=0;i<3;i++)
-        {
-                vbuf = (byte *)(0xa0000+screenloc[i]);
-                DrawPlayBorder ();
-        }
+        vbuf = vram_backbuf;
+        DrawPlayBorder ();
         vbuf = temp;
 
         UnCacheLump(LEVELEND_LUMP_START,LEVELEND_LUMP_END);

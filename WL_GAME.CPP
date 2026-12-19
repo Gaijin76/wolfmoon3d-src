@@ -6157,15 +6157,11 @@ void DrawPlayBorderSides (void)
 
 void DrawAllPlayBorderSides (void)
 {
-        int i;
         byte *temp;
 
         temp = vbuf;
-        for (i=0;i<3;i++)
-        {
-                vbuf = (byte *)(0xa0000+screenloc[i]);
-                DrawPlayBorderSides ();
-        }
+        vbuf = vram_backbuf;
+        DrawPlayBorderSides ();
         vbuf = temp;
 }
 
@@ -6202,15 +6198,11 @@ void DrawStatusBorder (byte color)
 */
 void DrawAllStatusBorder (byte color)
 {
-        int i;
         byte *temp;
 
         temp = vbuf;
-        for (i=0;i<3;i++)
-        {
-                vbuf = (byte *)(0xa0000+screenloc[i]);
-                DrawStatusBorder (color);
-        }
+        vbuf = vram_backbuf;
+        DrawStatusBorder (color);
         vbuf = temp;
 }
 
@@ -6253,15 +6245,11 @@ void DrawPlayBorder (void)
 */
 void DrawAllPlayBorder (void)
 {
-        int i;
         byte *temp;
 
         temp = vbuf;
-        for (i=0;i<3;i++)
-        {
-                vbuf = (byte *)(0xa0000+screenloc[i]);
-                DrawPlayBorder ();
-        }
+        vbuf = vram_backbuf;
+        DrawPlayBorder ();
         vbuf = temp;
 }
 
@@ -6276,7 +6264,6 @@ void DrawAllPlayBorder (void)
 
 void DrawPlayScreen (void)
 {
-        int     i;
         byte *temp;
 
         VW_FadeOut ();
@@ -6285,12 +6272,9 @@ void DrawPlayScreen (void)
 
         CA_CacheGrChunk (STATUSBARPIC);
 
-        for (i=0;i<3;i++)
-        {
-                vbuf = (byte *)(0xa0000+screenloc[i]);
-                VWB_DrawPic (0,200-STATUSLINES,STATUSBARPIC);
-                DrawPlayBorder ();
-        }
+        vbuf = vram_backbuf;
+        VWB_DrawPic (0,200-STATUSLINES,STATUSBARPIC);
+        DrawPlayBorder ();
 
         vbuf = temp;
 
@@ -6631,7 +6615,7 @@ void Died (void)
 
         IN_ClearKeysDown ();
 
-        FizzleFade((long)vbuf-0xa0000,(long)vdisp-0xa0000+screenofs,viewwidth,viewheight,70,false);
+        FizzleFade(screenofs,screenofs,viewwidth,viewheight,70,false);
         
         vbuf -= screenofs;
         IN_UserInput(100);

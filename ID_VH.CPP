@@ -2,17 +2,17 @@
 
 #include "wl_def.h"
 
-#define	SCREENWIDTH		80
-#define CHARWIDTH		2
-#define TILEWIDTH		4
+#define	SCREENWIDTH		320
+#define CHARWIDTH		8
+#define TILEWIDTH		16
 #define GRPLANES		4
-#define BYTEPIXELS		4
+#define BYTEPIXELS		1
 
 #define SCREENXMASK		(~3)
 #define SCREENXPLUS		(3)
 #define SCREENXDIV		(4)
 
-#define VIEWWIDTH		80
+#define VIEWWIDTH		320
 
 #define PIXTOBLOCK		4		// 16 pixels to an update block
 
@@ -32,15 +32,13 @@ int bufferwidth,bufferheight;
 void VW_DrawPropString (char *string)
 {
 	fontstruct *font;
-	int		width,step,height;
+	int		width,step,height,i;
 	byte	*source, *dest, *origdest;
-	byte	ch,mask;
+	byte	ch;
 
 	font = (fontstruct *)grsegs[STARTFONT+fontnumber];
 	height = bufferheight = font->height;
-	dest = origdest = vbuf+py*80+(px>>2);
-	mask = 1<<(px&3);
-
+	dest = origdest = vbuf+py*linewidth+px;
 
 	while ((ch = *string++)!=0)
 	{
@@ -48,9 +46,7 @@ void VW_DrawPropString (char *string)
 		source = ((byte *)font)+font->location[ch];
 		while (width--)
 		{
-			VGAMAPMASK(mask);
-
-			for(int i=0;i<height;i++)
+			for(i=0;i<height;i++)
 			{
 				if(source[i*step])
 					dest[i*linewidth]=fontcolor;
@@ -58,16 +54,11 @@ void VW_DrawPropString (char *string)
 
 			source++;
 			px++;
-			mask <<= 1;
-			if (mask == 16)
-			{
-				mask = 1;
-				dest++;
-			}
+			dest++;
 		}
 	}
 	bufferheight = height;
-	bufferwidth = ((dest+1)-origdest)*4;
+	bufferwidth = (int)(dest-origdest);
 }
 
 /*
@@ -136,28 +127,8 @@ void	VW_MeasurePropString (char *string, word *width, word *height)
 
 void VH_UpdateScreen()
 {
-	VGAMAPMASK(15);
-	VGAWRITEMODE(1);
-	byte *updateptr=(byte *) update;
-	for(int y=0;y<UPDATEHIGH;y++)
-	{
-		for(int x=0;x<UPDATEWIDE;x++,updateptr++)
-		{
-			if(*updateptr)
-			{
-				*updateptr=0;
-				int offs=y*16*SCREENWIDTH+x*TILEWIDTH;
-				for(int i=0;i<16;i++,offs+=linewidth)
-				{
-					*(vdisp+offs)=*(vbuf+offs);
-					*(vdisp+offs+1)=*(vbuf+offs+1);
-					*(vdisp+offs+2)=*(vbuf+offs+2);
-					*(vdisp+offs+3)=*(vbuf+offs+3);
-				}
-			}
-		}
-	}
-	VGAWRITEMODE(0);
+	memset(update, 0, sizeof(update));
+	VL_PresentScreen();
 }
 
 /*
@@ -299,7 +270,7 @@ void LatchDrawPic (unsigned x, unsigned y, unsigned picnum)
 	height = pictable[picnum-STARTPICS].height;
 	source = latchpics[2+picnum-LATCHPICS_LUMP_START];
 
-	VL_LatchToScreen (source,wide/4,height,x*8,y);
+	VL_LatchToScreen (source,wide,height,x*8,y);
 }
 
 
@@ -331,7 +302,7 @@ void LoadLatchMem (void)
 	{
 		VL_MemToLatch (src,8,8,destoff);
 		src += 64;
-		destoff +=16;
+		destoff += 64;
 	}
 	UNCACHEGRCHUNK (STARTTILE8);
 
@@ -347,7 +318,7 @@ void LoadLatchMem (void)
 		CA_CacheGrChunk (STARTTILE16+i);
 		src = (byte _seg *)grsegs[STARTTILE16+i];
 		VL_MemToLatch (src,16,16,destoff);
-		destoff+=64;
+		destoff+=256;
 		if (src)
 			UNCACHEGRCHUNK (STARTTILE16+i);
 	}
@@ -366,11 +337,11 @@ void LoadLatchMem (void)
 		width = pictable[i-STARTPICS].width;
 		height = pictable[i-STARTPICS].height;
 		VL_MemToLatch (grsegs[i],width,height,destoff);
-		destoff += width/4 *height;
+		destoff += width * height;
+		if (destoff > sizeof(latch_mem))
+			Quit ("LoadLatchMem: latch_mem overflow!");
 		UNCACHEGRCHUNK(i);
 	}
-
-	EGAMAPMASK(15);
 }
 
 //==========================================================================
@@ -390,12 +361,13 @@ boolean FizzleFade (unsigned source, unsigned dest,	unsigned width,
 		unsigned height, unsigned frames, boolean abortable)
 {
 	int			pixperframe;
-	unsigned drawofs,pagedelta;
-	byte 		mask;
+	unsigned drawofs;
+	byte		*srcbase,*dstbase;
 	unsigned x,y,p,frame;
 	long		rndval;
 
-	pagedelta = dest-source;
+	srcbase = vram_backbuf + source;
+	dstbase = vdisp + dest;
 	rndval = 1;
 	x = 0;
 	y = 0;
@@ -437,18 +409,11 @@ noxor:
 					mov	[WORD PTR rndval+2],dx
 			}
 
-			if (x>width || y>height)
-				continue;
-			drawofs = source + y*80 + (x>>2);
-
-			//
-			// copy one pixel
-			//
-			mask = (byte) x&3;
-			VGAREADMAP(mask);
-			VGAMAPMASK(1<<mask);
-
-			*(byte *)(0xa0000+drawofs+pagedelta)=*(byte *)(0xa0000+drawofs);
+			if (x<width && y<height)
+			{
+				drawofs = y*linewidth + x;
+				dstbase[drawofs] = srcbase[drawofs];
+			}
 
 			if (rndval == 1)		// entire sequence has been completed
 				return false;

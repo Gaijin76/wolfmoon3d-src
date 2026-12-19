@@ -927,10 +927,8 @@ void SignonScreen (void)                        // VGA version
 
         if (!virtualreality)
         {
-                VW_SetScreen(0x8000,0);
-                VL_MungePic (signon,320,200);
-                VL_MemToScreen (signon,320,200,0,0);
-                VW_SetScreen(0,0);
+                memcpy (vbuf,signon,64000);
+                VL_PresentScreen ();
         }
 
 // TODO: The signon memory does NOT become recycled anymore!!!
@@ -962,7 +960,7 @@ void SignonScreen (void)                        // VGA version
 void FinishSignon (void)
 {
 #ifndef SPEAR
-        VW_Bar (0,189,300,11,*(byte *)0xa0000);
+        VW_Bar (0,189,300,11,*vbuf);
         WindowX = 0;
         WindowW = 320;
         PrintY = 190;
@@ -977,12 +975,13 @@ void FinishSignon (void)
         #endif
 
         #endif
+        VL_PresentScreen ();
 
         if (!NoWait)
                 IN_Ack ();
 
         #ifndef JAPAN
-        VW_Bar (0,189,300,11,*(byte *)0xa0000);
+        VW_Bar (0,189,300,11,*vbuf);
 
         PrintY = 190;
         SETFONTCOLOR(10,4);
@@ -994,6 +993,7 @@ void FinishSignon (void)
         #endif
 
         #endif
+        VL_PresentScreen ();
 
         SETFONTCOLOR(0,15);
 #else
@@ -1415,8 +1415,8 @@ void InitGame (void)
 #endif
                 FinishSignon();
 
-        vdisp = (byte *) (0xa0000+PAGE1START);
-        vbuf = (byte *) (0xa0000+PAGE2START);
+        vdisp = (byte *) 0xa0000;
+        vbuf = vram_backbuf;
 }
 
 //===========================================================================
@@ -1435,7 +1435,7 @@ boolean SetViewSize (unsigned width, unsigned height)
         viewheight = height&~1;                 // must be even
         centerx = viewwidth/2-1;
         shootdelta = viewwidth/10;
-        screenofs = ((200-STATUSLINES-viewheight)/2*SCREENWIDTH+(320-viewwidth)/8);
+        screenofs = ((200-STATUSLINES-viewheight)/2*SCREENWIDTH+(320-viewwidth)/2);
 
 //
 // calculate trace angles and projection constants

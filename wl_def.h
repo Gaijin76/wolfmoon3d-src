@@ -159,7 +159,7 @@ typedef struct
 
 #define SCREENSEG               0xa000
 
-#define SCREENBWIDE             80
+#define SCREENBWIDE             320
 
 #define HEIGHTRATIO             0.50            // also defined in id_mm.c
 
@@ -225,11 +225,11 @@ typedef struct
 
 #define STATUSLINES             40
 
-#define SCREENSIZE              (SCREENBWIDE*208)
+#define SCREENSIZE              (SCREENBWIDE*200)
 #define PAGE1START              0
-#define PAGE2START              (SCREENSIZE)
-#define PAGE3START              (SCREENSIZE*2u)
-#define FREESTART               (SCREENSIZE*3u)
+#define PAGE2START              0
+#define PAGE3START              0
+#define FREESTART               0
 
 
 #define PIXRADIUS               512
@@ -1231,11 +1231,19 @@ extern  boolean         opt_high_ceil;
 extern  int             opt_floor_mode;
 extern  boolean         opt_subfloors;
 extern  boolean         opt_shadows;
+extern  int             opt_shadow_diffuse;
 extern  boolean         opt_lights;
 extern  int             opt_notex;
 extern  boolean         opt_mouselook;
 extern  boolean         opt_thirdperson;
 extern  int             opt_vault;
+#define EXP_FLOOR       0x01
+#define EXP_N           0x02
+#define EXP_E           0x04
+#define EXP_S           0x08
+#define EXP_W           0x10
+#define EXP_FEATURE     0x20
+#define EXP_ALL         0x3F
 extern  byte            explored[MAPSIZE][MAPSIZE];
 extern  byte            automap_mode;
 void    Automap_ResetGame (void);

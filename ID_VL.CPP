@@ -11,10 +11,13 @@
 // SC_INDEX is expected to stay at SC_MAPMASK for proper operation
 //
 
-byte *vbuf=(byte *)0xa0000;
+byte vram_backbuf[64000];
+byte latch_mem[131072];
+
+byte *vbuf=vram_backbuf;
 byte *vdisp=(byte *)0xa0000;
 
-unsigned linewidth=80;
+unsigned linewidth=320;
 
 boolean		screenfaded;
 unsigned bordercolor;
@@ -51,49 +54,22 @@ void	VL_SetVGAPlaneMode (void)
 	_asm {
 		mov eax,0013h
 		int 10h
-		
-		mov edx,03c4h
-		mov al,4
-		out dx,al
-		inc edx
-		in al,dx
-		and al,0f7h
-		or al,4
-		out dx,al
-		
-		mov	edx,03ceh
-		mov al,5
-		out dx,al
-		inc edx
-		in al,dx
-		and al,0ech
-		out dx,al
-		
-		dec edx
-		mov al,6
-		out dx,al
-		inc edx
-		in al,dx
-		and al,0fdh
-		out dx,al
-		
-		mov edx,03d4h
-		mov al,20
-		out dx,al
-		inc edx
-		in al,dx
-		and al,0b0h
-		out dx,al
-		
-		dec edx
-		mov al,23
-		out dx,al
-		inc edx
-		in al,dx
-		or al,040h
-		out dx,al
    }
-	VGAMAPMASK(15);
+	vbuf = vram_backbuf;
+	vdisp = (byte *)0xa0000;
+	linewidth = 320;
+	memset(vram_backbuf, 0, sizeof(vram_backbuf));
+}
+
+void	VL_PresentScreen (void)
+{
+	_asm {
+		lea esi, vram_backbuf
+		mov edi, 0a0000h
+		mov ecx, 16000
+		cld
+		rep movsd
+	}
 }
 
 /*
@@ -353,12 +329,7 @@ byte	rightmasks[4] = {1,3,7,15};
 
 void VL_Plot (int x, int y, int color)
 {
-	byte mask;
-
-	mask = pixmasks[x&3];
-	VGAMAPMASK(mask);
-	vbuf[y*80+(x>>2)]=color;
-	VGAMAPMASK(15);
+	vbuf[y*linewidth+x]=(byte)color;
 }
 
 
@@ -372,38 +343,8 @@ void VL_Plot (int x, int y, int color)
 
 void VL_Hlin (unsigned x, unsigned y, unsigned width, int color)
 {
-	unsigned		xbyte;
-	byte			*dest;
-	byte			leftmask,rightmask;
-	int				midbytes;
-
-	xbyte = x>>2;
-	leftmask = leftmasks[x&3];
-	rightmask = rightmasks[(x+width-1)&3];
-	midbytes = ((x+width+3)>>2) - xbyte - 2;
-
-	dest = vbuf+y*80+xbyte;
-
-	if (midbytes<0)
-	{
-	// all in one byte
-		VGAMAPMASK(leftmask&rightmask);
-		*dest = color;
-		VGAMAPMASK(15);
-		return;
-	}
-
-	VGAMAPMASK(leftmask);
-	*dest++ = color;
-
-	VGAMAPMASK(15);
-	memset (dest,color,midbytes);
-	dest+=midbytes;
-
-	VGAMAPMASK(rightmask);
-	*dest = color;
-
-	VGAMAPMASK(15);
+	if (width > 0)
+		memset(vbuf+y*linewidth+x, color, width);
 }
 
 
@@ -418,20 +359,14 @@ void VL_Hlin (unsigned x, unsigned y, unsigned width, int color)
 void VL_Vlin (int x, int y, int height, int color)
 {
 	byte *dest;
-	byte mask;
 
-	mask = pixmasks[x&3];
-	VGAMAPMASK(mask);
-
-	dest = vbuf+y*80+(x>>2);
+	dest = vbuf+y*linewidth+x;
 
 	while (height--)
 	{
-		*dest = color;
+		*dest = (byte)color;
 		dest += linewidth;
 	}
-
-	VGAMAPMASK(15);
 }
 
 
@@ -446,45 +381,22 @@ void VL_Vlin (int x, int y, int height, int color)
 void VL_Bar (int x, int y, int width, int height, int color)
 {
 	byte	*dest;
-	byte	leftmask,rightmask;
-	int		midbytes,linedelta;
 
-	leftmask = leftmasks[x&3];
-	rightmask = rightmasks[(x+width-1)&3];
-	midbytes = ((x+width+3)>>2) - (x>>2) - 2;
-	linedelta = linewidth-(midbytes+1);
+	if (width <= 0 || height <= 0)
+		return;
 
-	dest = vbuf+y*80+(x>>2);
-
-	if (midbytes<0)
+	dest = vbuf+y*linewidth+x;
+	if (width == (int)linewidth)
 	{
-	// all in one byte
-		VGAMAPMASK(leftmask&rightmask);
-		while (height--)
-		{
-			*dest = color;
-			dest += linewidth;
-		}
-		VGAMAPMASK(15);
+		memset(dest, color, (unsigned)(width * height));
 		return;
 	}
 
 	while (height--)
 	{
-		VGAMAPMASK(leftmask);
-		*dest++ = color;
-
-		VGAMAPMASK(15);
-		memset (dest,color,midbytes);
-		dest+=midbytes;
-
-		VGAMAPMASK(rightmask);
-		*dest = color;
-
-		dest+=linedelta;
+		memset (dest,color,width);
+		dest+=linewidth;
 	}
-
-	VGAMAPMASK(15);
 }
 
 /*
@@ -505,19 +417,22 @@ void VL_Bar (int x, int y, int width, int height, int color)
 
 void VL_MemToLatch (byte *source, int width, int height, unsigned dest)
 {
-	unsigned count;
-	byte	plane,mask;
+	int p, y, px;
+	int pwidth = (width + 3) >> 2;
+	int planesize = pwidth * height;
+	byte *dstbase = latch_mem + dest;
 
-	count = ((width+3)/4)*height;
-	mask = 1;
-	for (plane = 0; plane<4 ; plane++)
+	for (p = 0; p < 4; p++)
 	{
-		VGAMAPMASK(mask);
-		mask <<= 1;
-
-		memcpy((byte *)(0xa0000+dest),source,count);
-
-		source+= count;
+		byte *src = source + p * planesize;
+		for (y = 0; y < height; y++)
+		{
+			byte *dst = dstbase + y * width + p;
+			for (px = 0; px < pwidth; px++)
+			{
+				dst[px << 2] = *src++;
+			}
+		}
 	}
 }
 
@@ -537,24 +452,22 @@ void VL_MemToLatch (byte *source, int width, int height, unsigned dest)
 
 void VL_MemToScreen (byte *source, int width, int height, int x, int y)
 {
-	byte    *screen,*dest;
-	byte mask;
-	int		plane;
+	int p, row, px;
+	int pwidth = width >> 2;
+	int planesize = pwidth * height;
+	byte *dstbase = vbuf + y * linewidth + x;
 
-	width>>=2;
-	dest = vbuf+y*80+(x>>2);
-	mask = 1 << (x&3);
-
-	for (plane = 0; plane<4; plane++)
+	for (p = 0; p < 4; p++)
 	{
-		VGAMAPMASK(mask);
-		mask <<= 1;
-		if (mask == 16)
-			mask = 1;
-
-		screen = dest;
-		for (y=0;y<height;y++,screen+=linewidth,source+=width)
-			memcpy (screen,source,width);
+		byte *src = source + p * planesize;
+		for (row = 0; row < height; row++)
+		{
+			byte *dst = dstbase + row * linewidth + p;
+			for (px = 0; px < pwidth; px++)
+			{
+				dst[px << 2] = *src++;
+			}
+		}
 	}
 }
 
@@ -570,29 +483,16 @@ void VL_MemToScreen (byte *source, int width, int height, int x, int y)
 
 void VL_LatchToScreen (unsigned source, int width, int height, int x, int y)
 {
-	VGAWRITEMODE(1);
-	VGAMAPMASK(15);
+	byte *dest=vbuf+y*linewidth+x;
+	byte *src=latch_mem+source;
+	int row;
 
-	byte *dest=vbuf+y*80+(x>>2);
-	byte *src=(byte *)(0xa0000+source);
-
-	_asm {
-		mov	edi,dest
-		mov	esi,src
-		mov	ebx,linewidth
-		mov	eax,width
-		sub	ebx,eax
-		mov	edx,height
-
-drawline:
-		mov	ecx,eax
-		rep	movsb
-		add	edi,ebx
-		dec	edx
-		jnz	drawline
+	for (row = 0; row < height; row++)
+	{
+		memcpy(dest, src, width);
+		src += width;
+		dest += linewidth;
 	}
-
-	VGAWRITEMODE(0);
 }
 
 //===========================================================================
@@ -607,25 +507,19 @@ drawline:
 
 void VL_ScreenToScreen (byte *source, byte *dest,int width, int height)
 {
-	VGAWRITEMODE(1);
-	VGAMAPMASK(15);
+	int row;
 
-	_asm {
-		mov	esi,[source]
-		mov	edi,[dest]
-		mov	eax,[width]
-		mov	ebx,[linewidth]
-		sub	ebx,eax
-		mov	edx,[height]
-
-drawline:
-		mov	ecx,eax
-		rep movsb
-		add	esi,ebx
-		add	edi,ebx
-		dec	edx
-		jnz	drawline
+	if (width <= 0 || height <= 0)
+		return;
+	if (width == (int)linewidth)
+	{
+		memcpy(dest, source, (unsigned)(width * height));
+		return;
 	}
-
-	VGAWRITEMODE(0);
+	for (row = 0; row < height; row++)
+	{
+		memcpy(dest, source, width);
+		source += linewidth;
+		dest += linewidth;
+	}
 }

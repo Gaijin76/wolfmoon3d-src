@@ -262,9 +262,8 @@ boolean CA_LoadFile (char *filename, memptr *ptr)
 void CAL_HuffExpand(byte *source, byte *dest, long length,
         huffnode *hufftable, boolean screenhack)
 {
-        byte *end;//,*srcend;
+        byte *end;
         huffnode *headptr;
-        byte mapmask;
         
         if(!length || !dest)
         {
@@ -272,14 +271,32 @@ void CAL_HuffExpand(byte *source, byte *dest, long length,
                 return;
         }
 
-        headptr = hufftable+254;        // head node is allways node 254
-
         if(screenhack)
         {
-                mapmask=1;
-                VGAMAPMASK(1);
-                length>>=2;
+                byte *tmp = (byte *) malloc(length);
+                long planesize = length >> 2;
+                long p, i;
+                if(!tmp)
+                {
+                        Quit("CAL_HuffExpand: Out of memory!");
+                        return;
+                }
+                CAL_HuffExpand(source, tmp, length, hufftable, false);
+                for(p = 0; p < 4; p++)
+                {
+                        byte *s = tmp + p * planesize;
+                        byte *d = dest + p;
+                        for(i = 0; i < planesize; i++)
+                        {
+                                *d = *s++;
+                                d += 4;
+                        }
+                }
+                free(tmp);
+                return;
         }
+
+        headptr = hufftable+254;        // head node is allways node 254
         
         end=dest+length;
 
@@ -336,21 +353,6 @@ storebyteshort:
                 cmp     edi,eax                         // done?
 
                 jb expandshort
-done:
-                test    [screenhack],1
-                jz              notscreen
-                shl     [mapmask],1
-                mov     ah,[mapmask]
-                cmp     ah,16
-                je              notscreen
-                mov     dx,SC_INDEX
-                mov     al,SC_MAPMASK
-                out     dx,ax
-                mov     edi,[dest]
-                mov     eax,[end]
-                jmp     expandshort
-                
-notscreen:
         }
 }
 

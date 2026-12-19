@@ -72,6 +72,7 @@ static byte am_cur_plane = 0xff;
 
 // Multi-level bitmask cache & Google-Maps style pins
 static byte am_level_mask[AM_MAX_LEVELS][AM_MASK_BYTES];
+static byte am_level_sides[AM_MAX_LEVELS][MAPSIZE * MAPSIZE];
 static byte am_secret_mask[AM_MAX_LEVELS][AM_MASK_BYTES];
 static byte am_secret_disc[MAPSIZE][MAPSIZE];
 static int  am_active_level = -1;
@@ -85,10 +86,10 @@ static int  am_edit_len = 0;
 // Palette colors
 static boolean am_pal_ready = false;
 static byte col_m1_border, col_m1_bg, col_m1_floor, col_m1_wall, col_m1_door, col_m1_player;
-static byte col_m3_bg, col_m3_floor, col_m3_wall, col_m3_special, col_m3_player, col_m3_tele;
+static byte col_m3_bg, col_m3_floor, col_m3_wall, col_m3_wall_dark, col_m3_special, col_m3_player, col_m3_tele;
 static byte col_door_norm, col_door_gold, col_door_silv, col_door_other, col_door_other2, col_door_elev, col_secret_disc;
 static byte col_ui_bg, col_ui_hover, col_ui_active, col_ui_hi, col_ui_text, col_cur_dark, col_cur_light;
-static byte col_m2_wall, col_m2_door, col_m2_player;
+static byte col_m2_wall, col_m2_wall_dark, col_m2_door, col_m2_player;
 static byte col_pin_pal[AM_PIN_COLORS];
 
 // Compact 5x7 ASCII font (characters 32..95, lowercase a-z mapped to A-Z or drawn directly; let's include 32..126!)
@@ -233,20 +234,36 @@ static void AM_UnpackMaskToPlane(const byte *mask, byte grid[MAPSIZE][MAPSIZE])
 
 static void AM_PackExploredToLevel(int lvl)
 {
+        int x, y;
         if (lvl < 0 || lvl >= AM_MAX_LEVELS)
                 return;
         AM_PackPlaneToMask(explored, am_level_mask[lvl]);
         AM_PackPlaneToMask(am_secret_disc, am_secret_mask[lvl]);
+        for (y = 0; y < MAPSIZE; y++)
+                for (x = 0; x < MAPSIZE; x++)
+                        am_level_sides[lvl][(y << 6) | x] = explored[x][y];
 }
 
 static void AM_UnpackLevelToExplored(int lvl)
 {
+        int x, y;
         memset(explored, 0, sizeof(explored));
         memset(am_secret_disc, 0, sizeof(am_secret_disc));
         if (lvl < 0 || lvl >= AM_MAX_LEVELS)
                 return;
         AM_UnpackMaskToPlane(am_level_mask[lvl], explored);
         AM_UnpackMaskToPlane(am_secret_mask[lvl], am_secret_disc);
+        for (y = 0; y < MAPSIZE; y++)
+        {
+                for (x = 0; x < MAPSIZE; x++)
+                {
+                        byte s = am_level_sides[lvl][(y << 6) | x];
+                        if (s != 0)
+                                explored[x][y] = s;
+                        else if (explored[x][y])
+                                explored[x][y] = EXP_ALL;
+                }
+        }
 }
 
 static int AM_CompressRLE(const byte *src, int src_len, byte *dst)
@@ -348,6 +365,9 @@ static void AM_EnsureColors(void)
         col_m1_player  = AM_FindColor(63, 63, 52, 60);
 
         col_m2_wall    = AM_FindColor(60, 4, 4, 24);
+        col_m2_wall_dark = AM_FindColor(34, 2, 2, 16);
+        if (col_m2_wall_dark == col_m2_wall)
+                col_m2_wall_dark = AM_FindColor(24, 0, 0, 12);
         col_m2_door    = AM_FindColor(63, 24, 10, 30);
         col_m2_player  = AM_FindColor(63, 46, 46, 60);
 
@@ -355,7 +375,10 @@ static void AM_EnsureColors(void)
         col_m3_bg      = AM_FindColor(14, 15, 17, 24);
         col_m3_floor   = AM_FindColor(22, 23, 25, 36);
         col_m3_wall    = AM_FindColor(56, 52, 44, 60);
-        col_m3_special = AM_FindColor(38, 34, 26, 40);
+        col_m3_wall_dark = AM_FindColor(38, 38, 38, 60);
+        if (col_m3_wall_dark == col_m3_wall || col_m3_wall_dark == col_m3_floor)
+                col_m3_wall_dark = AM_FindColor(35, 35, 35, 50);
+        col_m3_special = col_m3_wall_dark;
         col_m3_player  = AM_FindColor(14, 60, 18, 40);
         col_m3_tele    = AM_FindColor(54, 18, 54, 40);
 
@@ -390,22 +413,12 @@ static void AM_EnsureColors(void)
 
 static void AM_PlotFast(int x, int y, byte color)
 {
-        byte p = (byte)(x & 3);
-        if (p != am_cur_plane)
-        {
-                VGAMAPMASK((byte)(1 << p));
-                am_cur_plane = p;
-        }
-        vbuf[y * 80 + (x >> 2)] = color;
+        vbuf[y * 320 + x] = color;
 }
 
 static void AM_ResetPlaneCache(void)
 {
-        if (am_cur_plane != 0xff)
-        {
-                VGAMAPMASK(15);
-                am_cur_plane = 0xff;
-        }
+        am_cur_plane = 0xff;
 }
 
 static void AM_DrawChar5x7(int x, int y, char ch, byte color, int maxw, int maxh)
@@ -646,6 +659,24 @@ static void AM_Unproject(int sx, int sy, long cx256, long cy256, int ang, long z
         *wy256 = cy256 + dy;
 }
 
+static void AM_DrawQuarterArc(long acx, long acy, long rad, int sx, int sy,
+                              long cam_x, long cam_y, long sin12, long cos12, long zoom16,
+                              int half_w, int half_h, int col, int vw, int vh)
+{
+        static const int cos6[7] = {256, 247, 222, 181, 128, 66, 0};
+        static const int sin6[7] = {0, 66, 128, 181, 222, 247, 256};
+        int px[7], py[7], i;
+
+        for (i = 0; i < 7; i++)
+        {
+                long vx = acx + (long)sx * ((rad * (long)cos6[i]) >> 8);
+                long vy = acy + (long)sy * ((rad * (long)sin6[i]) >> 8);
+                AM_Project(vx, vy, cam_x, cam_y, sin12, cos12, zoom16, half_w, half_h, &px[i], &py[i]);
+        }
+        for (i = 0; i < 6; i++)
+                AM_LineClipped(px[i], py[i], px[i + 1], py[i + 1], col, vw, vh);
+}
+
 static void AM_DrawCircleOctagon(long cx_w, long cy_w, long radius_w,
                                  long cam_x, long cam_y, long sin12, long cos12, long zoom16,
                                  int half_w, int half_h, int col, int vw, int vh)
@@ -795,48 +826,476 @@ static void AM_ApplyPan(int sdx, int sdy)
         if (am_cy256 > ((long)mapheight << 8)) am_cy256 = ((long)mapheight << 8);
 }
 
+static boolean AM_IsOpenOrDoor_Grid(int tx, int ty)
+{
+        byte tile;
+        if (tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+                return false;
+        tile = tilemap[tx][ty];
+        return (boolean)(tile == 0 || (tile & 0x80));
+}
+
+// Trim [0..256] along side `side` (0=N,1=E,2=S,3=W) of a solid wall facing open tile (nx,ny)
+static void AM_TrimOpenNeighborSide(int nx, int ny, int side, long *io_t0, long *io_t1)
+{
+        byte osp, of;
+        if (nx < 0 || nx >= mapwidth || ny < 0 || ny >= mapheight || tilemap[nx][ny] != 0)
+                return;
+        osp = tileheight[nx][ny].special;
+        of = tilefillet[nx][ny];
+
+        if (osp == CELL_FULL90)
+        {
+                if (side == 0 && (of & (FILLET_SW | FILLET_SE))) *io_t1 = *io_t0;
+                else if (side == 2 && (of & (FILLET_NW | FILLET_NE))) *io_t1 = *io_t0;
+                else if (side == 3 && (of & (FILLET_NE | FILLET_SE))) *io_t1 = *io_t0;
+                else if (side == 1 && (of & (FILLET_NW | FILLET_SW))) *io_t1 = *io_t0;
+        }
+        else if (osp == CELL_FILL90 || osp == CELL_QUARTERCOL || osp == CELL_CONCAVE32 ||
+                 (osp == CELL_QUARTERBOX && !(of & 0x70)))
+        {
+                byte c_lo = 0, c_hi = 0;
+                if (side == 0)      { c_lo = FILLET_SW; c_hi = FILLET_SE; } // N edge touches S side of (x, y-1)
+                else if (side == 2) { c_lo = FILLET_NW; c_hi = FILLET_NE; } // S edge touches N side of (x, y+1)
+                else if (side == 3) { c_lo = FILLET_NE; c_hi = FILLET_SE; } // W edge touches E side of (x-1, y)
+                else                { c_lo = FILLET_NW; c_hi = FILLET_SW; } // E edge touches W side of (x+1, y)
+                if (of & c_lo) { if (128L > *io_t0) *io_t0 = 128L; }
+                if (of & c_hi) { if (128L < *io_t1) *io_t1 = 128L; }
+        }
+        else if (osp == CELL_FILL180)
+        {
+                if (side == 0)
+                {
+                        if (of == (FILLET_SW | FILLET_SE)) *io_t1 = *io_t0;
+                        else if (of == (FILLET_NW | FILLET_SW)) { if (128L > *io_t0) *io_t0 = 128L; }
+                        else if (of == (FILLET_NE | FILLET_SE)) { if (128L < *io_t1) *io_t1 = 128L; }
+                }
+                else if (side == 2)
+                {
+                        if (of == (FILLET_NW | FILLET_NE)) *io_t1 = *io_t0;
+                        else if (of == (FILLET_NW | FILLET_SW)) { if (128L > *io_t0) *io_t0 = 128L; }
+                        else if (of == (FILLET_NE | FILLET_SE)) { if (128L < *io_t1) *io_t1 = 128L; }
+                }
+                else if (side == 3)
+                {
+                        if (of == (FILLET_NE | FILLET_SE)) *io_t1 = *io_t0;
+                        else if (of == (FILLET_NW | FILLET_NE)) { if (128L > *io_t0) *io_t0 = 128L; }
+                        else if (of == (FILLET_SW | FILLET_SE)) { if (128L < *io_t1) *io_t1 = 128L; }
+                }
+                else
+                {
+                        if (of == (FILLET_NW | FILLET_SW)) *io_t1 = *io_t0;
+                        else if (of == (FILLET_NW | FILLET_NE)) { if (128L > *io_t0) *io_t0 = 128L; }
+                        else if (of == (FILLET_SW | FILLET_SE)) { if (128L < *io_t1) *io_t1 = 128L; }
+                }
+        }
+        else if (osp == CELL_QUARTERBOX && (of & 0x70))
+        {
+                long bx0 = 64L, bx1 = 192L, by0 = 64L, by1 = 192L;
+                if (of & 0x20) { by0 = 0L; by1 = 256L; }
+                else if (of & 0x40) { bx0 = 0L; bx1 = 256L; }
+                else if (of & 0x10)
+                {
+                        if (of & 1) { by0 = 0L; by1 = 128L; }
+                        else if (of & 2) { bx0 = 128L; bx1 = 256L; }
+                        else if (of & 4) { by0 = 128L; by1 = 256L; }
+                        else if (of & 8) { bx0 = 0L; bx1 = 128L; }
+                }
+                if (side == 0 && by1 == 256L && bx0 == 0L && bx1 == 256L) *io_t1 = *io_t0;
+                else if (side == 2 && by0 == 0L && bx0 == 0L && bx1 == 256L) *io_t1 = *io_t0;
+                else if (side == 3 && bx1 == 256L && by0 == 0L && by1 == 256L) *io_t1 = *io_t0;
+                else if (side == 1 && bx0 == 0L && by0 == 0L && by1 == 256L) *io_t1 = *io_t0;
+        }
+}
+
+static boolean AM_SideHasOpenGap_M3(int tx, int ty, int side)
+{
+        byte tile, sp, df;
+        if (tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+                return false;
+        tile = tilemap[tx][ty];
+        if (tile == 0 || (tile & 0x80))
+                return true;
+        sp = tileheight[tx][ty].special;
+        if (sp == CELL_PILLAR)
+                return true;
+        if (sp == CELL_DIAG45)
+        {
+                df = tilefillet[tx][ty];
+                if (side == 0) return (boolean)(df == FILLET_SW || df == FILLET_SE);
+                if (side == 2) return (boolean)(df == FILLET_NW || df == FILLET_NE);
+                if (side == 3) return (boolean)(df == FILLET_NE || df == FILLET_SE);
+                return (boolean)(df == FILLET_NW || df == FILLET_SW);
+        }
+        if (sp == CELL_WALL_NICHE)
+        {
+                int ndir = (tileheight[tx][ty].flags & TH_DIR_MASK) >> 1;
+                return (boolean)((side == 0 && ndir == 0) || (side == 1 && ndir == 1) ||
+                                 (side == 2 && ndir == 2) || (side == 3 && ndir == 3));
+        }
+        return false;
+}
+
+static boolean AM_IsStairOrSlope(byte sp)
+{
+        return (boolean)(sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
+                         sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
+                         sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE);
+}
+
+static boolean AM_IsTileSameLevel(int tx, int ty, short ref_z)
+{
+        byte sp;
+        short fz, dz;
+        if (tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+                return true;
+        sp = tileheight[tx][ty].special;
+        fz = tileheight[tx][ty].floorz;
+        if (AM_IsStairOrSlope(sp))
+                return (boolean)(ref_z >= fz - 20 && ref_z <= fz + 84);
+        if (sp == CELL_BRIDGE)
+        {
+                short btop = opt_high_ceil ? tileheight[tx][ty].sp_topz : TILE_UNIT_HEIGHT;
+                short dz1 = (fz >= ref_z) ? (short)(fz - ref_z) : (short)(ref_z - fz);
+                short dz2 = (btop >= ref_z) ? (short)(btop - ref_z) : (short)(ref_z - btop);
+                return (boolean)(dz1 <= 20 || dz2 <= 20);
+        }
+        dz = (fz >= ref_z) ? (short)(fz - ref_z) : (short)(ref_z - fz);
+        return (boolean)(dz <= 20);
+}
+
+static boolean AM_IsWindowSillTile(int tx, int ty)
+{
+        byte sp;
+        short fz;
+        boolean raised_ns = false, raised_ew = false;
+        boolean wall_ns = false, wall_ew = false;
+        if (tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+                return false;
+        if (tilemap[tx][ty] != 0)
+                return false;
+        sp = tileheight[tx][ty].special;
+        if (AM_IsStairOrSlope(sp) || sp == CELL_BRIDGE || sp == CELL_TRAPDOOR)
+                return false;
+        fz = tileheight[tx][ty].floorz;
+        if (ty > 0 && AM_IsOpenOrDoor_Grid(tx, ty - 1) && !AM_IsStairOrSlope(tileheight[tx][ty - 1].special) &&
+            fz - tileheight[tx][ty - 1].floorz >= 24)
+                raised_ns = true;
+        if (ty + 1 < mapheight && AM_IsOpenOrDoor_Grid(tx, ty + 1) && !AM_IsStairOrSlope(tileheight[tx][ty + 1].special) &&
+            fz - tileheight[tx][ty + 1].floorz >= 24)
+                raised_ns = true;
+        if (tx > 0 && AM_IsOpenOrDoor_Grid(tx - 1, ty) && !AM_IsStairOrSlope(tileheight[tx - 1][ty].special) &&
+            fz - tileheight[tx - 1][ty].floorz >= 24)
+                raised_ew = true;
+        if (tx + 1 < mapwidth && AM_IsOpenOrDoor_Grid(tx + 1, ty) && !AM_IsStairOrSlope(tileheight[tx + 1][ty].special) &&
+            fz - tileheight[tx + 1][ty].floorz >= 24)
+                raised_ew = true;
+        if (!raised_ns && !raised_ew)
+                return false;
+        wall_ns = (boolean)((ty > 0 && tilemap[tx][ty - 1] != 0 && !(tilemap[tx][ty - 1] & 0x80)) &&
+                            (ty + 1 < mapheight && tilemap[tx][ty + 1] != 0 && !(tilemap[tx][ty + 1] & 0x80)));
+        wall_ew = (boolean)((tx > 0 && tilemap[tx - 1][ty] != 0 && !(tilemap[tx - 1][ty] & 0x80)) &&
+                            (tx + 1 < mapwidth && tilemap[tx + 1][ty] != 0 && !(tilemap[tx + 1][ty] & 0x80)));
+        if (wall_ns && raised_ew)
+                return true;
+        if (wall_ew && raised_ns)
+                return true;
+        if ((tileheight[tx][ty].flags & TH_ARCH_CUTOUT) || sp == CELL_ARCHWAY)
+                return true;
+        return false;
+}
+
+static int AM_WallEdgeColor(int wx, int wy, int nx, int ny, short ref_z,
+                            int wall_col, int dark_wall_col)
+{
+        if (nx >= 0 && nx < mapwidth && ny >= 0 && ny < mapheight)
+        {
+                if (!AM_IsTileSameLevel(nx, ny, ref_z))
+                        return dark_wall_col;
+                if (opt_high_ceil)
+                {
+                        short nfz = tileheight[nx][ny].floorz;
+                        short topz = tileheight[wx][wy].sp_topz;
+                        if (tileheight[wx][wy].flags2 & TH2_HANGING)
+                                return dark_wall_col;
+                        if (topz > nfz && topz < nfz + 56 && topz < tileheight[nx][ny].ceilz)
+                                return dark_wall_col;
+                }
+        }
+        return wall_col;
+}
+
+static int AM_Diag45Color(int x, int y, byte df, short ref_z,
+                          int wall_col, int dark_wall_col)
+{
+        int nx1 = (df == FILLET_NW || df == FILLET_SW) ? (x + 1) : (x - 1);
+        int ny2 = (df == FILLET_NW || df == FILLET_NE) ? (y + 1) : (y - 1);
+        if (nx1 >= 0 && nx1 < mapwidth && AM_IsOpenOrDoor_Grid(nx1, y))
+                return AM_WallEdgeColor(x, y, nx1, y, ref_z, wall_col, dark_wall_col);
+        if (ny2 >= 0 && ny2 < mapheight && AM_IsOpenOrDoor_Grid(x, ny2))
+                return AM_WallEdgeColor(x, y, x, ny2, ref_z, wall_col, dark_wall_col);
+        return AM_IsTileSameLevel(x, y, ref_z) ? wall_col : dark_wall_col;
+}
+
+static int AM_CornerWallColor(int x, int y, int nx1, int ny1, int nx2, int ny2,
+                              short ref_z, int wall_col, int dark_wall_col)
+{
+        if (nx1 >= 0 && nx1 < mapwidth && ny1 >= 0 && ny1 < mapheight &&
+            (explored[nx1][ny1] & EXP_FLOOR) && AM_IsOpenOrDoor_Grid(nx1, ny1))
+                return AM_WallEdgeColor(x, y, nx1, ny1, ref_z, wall_col, dark_wall_col);
+        if (nx2 >= 0 && nx2 < mapwidth && ny2 >= 0 && ny2 < mapheight &&
+            (explored[nx2][ny2] & EXP_FLOOR) && AM_IsOpenOrDoor_Grid(nx2, ny2))
+                return AM_WallEdgeColor(x, y, nx2, ny2, ref_z, wall_col, dark_wall_col);
+        return AM_IsTileSameLevel(x, y, ref_z) ? wall_col : dark_wall_col;
+}
+
+static void AM_DrawRaisedSill(int x, int y, long ox, long oy,
+                              long cx256, long cy256, long sin12, long cos12,
+                              long zoom16, int half_w, int half_h,
+                              int dark_wall_col, int vw, int vh)
+{
+        short fz = tileheight[x][y].floorz;
+        boolean drew_n = false, drew_s = false, drew_w = false, drew_e = false;
+        int sx0, sy0, sx1, sy1;
+
+        if (y > 0 && AM_IsOpenOrDoor_Grid(x, y - 1) && !AM_IsStairOrSlope(tileheight[x][y - 1].special) &&
+            fz - tileheight[x][y - 1].floorz >= 24 &&
+            (explored[x][y - 1] & EXP_FLOOR) && (explored[x][y] & (EXP_FLOOR | EXP_FEATURE | EXP_N)))
+        {
+                AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                drew_n = true;
+        }
+        if (y + 1 < mapheight && AM_IsOpenOrDoor_Grid(x, y + 1) && !AM_IsStairOrSlope(tileheight[x][y + 1].special) &&
+            fz - tileheight[x][y + 1].floorz >= 24 &&
+            (explored[x][y + 1] & EXP_FLOOR) && (explored[x][y] & (EXP_FLOOR | EXP_FEATURE | EXP_S)))
+        {
+                AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                drew_s = true;
+        }
+        if (x > 0 && AM_IsOpenOrDoor_Grid(x - 1, y) && !AM_IsStairOrSlope(tileheight[x - 1][y].special) &&
+            fz - tileheight[x - 1][y].floorz >= 24 &&
+            (explored[x - 1][y] & EXP_FLOOR) && (explored[x][y] & (EXP_FLOOR | EXP_FEATURE | EXP_W)))
+        {
+                AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                drew_w = true;
+        }
+        if (x + 1 < mapwidth && AM_IsOpenOrDoor_Grid(x + 1, y) && !AM_IsStairOrSlope(tileheight[x + 1][y].special) &&
+            fz - tileheight[x + 1][y].floorz >= 24 &&
+            (explored[x + 1][y] & EXP_FLOOR) && (explored[x][y] & (EXP_FLOOR | EXP_FEATURE | EXP_E)))
+        {
+                AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                drew_e = true;
+        }
+        if (AM_IsWindowSillTile(x, y))
+        {
+                if (drew_w || drew_e)
+                {
+                        long jx0 = drew_w ? ox : (ox + 128L);
+                        long jx1 = drew_e ? (ox + 256L) : (ox + 128L);
+                        AM_Project(ox + 128L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                        AM_Project(ox + 128L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                        AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                        if (jx1 > jx0)
+                        {
+                                if (y > 0 && tilemap[x][y - 1] != 0 && !(tilemap[x][y - 1] & 0x80))
+                                {
+                                        AM_Project(jx0, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        AM_Project(jx1, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                                }
+                                if (y + 1 < mapheight && tilemap[x][y + 1] != 0 && !(tilemap[x][y + 1] & 0x80))
+                                {
+                                        AM_Project(jx0, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        AM_Project(jx1, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                                }
+                        }
+                }
+                else if (drew_n || drew_s)
+                {
+                        long jy0 = drew_n ? oy : (oy + 128L);
+                        long jy1 = drew_s ? (oy + 256L) : (oy + 128L);
+                        AM_Project(ox, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                        AM_Project(ox + 256L, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                        AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                        if (jy1 > jy0)
+                        {
+                                if (x > 0 && tilemap[x - 1][y] != 0 && !(tilemap[x - 1][y] & 0x80))
+                                {
+                                        AM_Project(ox, jy0, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        AM_Project(ox, jy1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                                }
+                                if (x + 1 < mapwidth && tilemap[x + 1][y] != 0 && !(tilemap[x + 1][y] & 0x80))
+                                {
+                                        AM_Project(ox + 256L, jy0, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        AM_Project(ox + 256L, jy1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                                }
+                        }
+                }
+        }
+}
+
+static int AM_OpenSpecialColor(int x, int y, short ref_z,
+                               int wall_col, int dark_wall_col)
+{
+        if (!AM_IsTileSameLevel(x, y, ref_z))
+                return dark_wall_col;
+        if (opt_high_ceil)
+        {
+                short fz = tileheight[x][y].floorz;
+                short topz = tileheight[x][y].sp_topz;
+                if (tileheight[x][y].flags2 & TH2_HANGING)
+                        return dark_wall_col;
+                if (topz > fz && topz < fz + 56 && topz < tileheight[x][y].ceilz)
+                        return dark_wall_col;
+        }
+        return wall_col;
+}
+
+static void AM_DrawStairLines(int x, int y, long ox, long oy,
+                              long cx256, long cy256, long sin12, long cos12,
+                              long zoom16, int half_w, int half_h,
+                              int col, int vw, int vh)
+{
+        byte sdir = (tileheight[x][y].flags & TH_DIR_MASK) >> 1;
+        int nsteps = (zoom16 >= 64L) ? 3 : ((zoom16 >= 24L) ? 2 : 1);
+        int t;
+        int sx0, sy0, sx1, sy1;
+
+        for (t = 1; t <= nsteps; t++)
+        {
+                long u = (256L * (long)t) / (long)(nsteps + 1);
+                if (sdir == 0 || sdir == 2)
+                {
+                        AM_Project(ox + 28L, oy + u, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                        AM_Project(ox + 228L, oy + u, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                }
+                else
+                {
+                        AM_Project(ox + u, oy + 28L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                        AM_Project(ox + u, oy + 228L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                }
+                AM_LineClipped(sx0, sy0, sx1, sy1, col, vw, vh);
+        }
+}
+
+static void AM_DrawSlopeLines(int x, int y, long ox, long oy,
+                              long cx256, long cy256, long sin12, long cos12,
+                              long zoom16, int half_w, int half_h,
+                              int col, int vw, int vh)
+{
+        byte sdir = (tileheight[x][y].flags & TH_DIR_MASK) >> 1;
+        int sx0, sy0, sx1, sy1, sx2, sy2;
+
+        if (sdir == 0 || sdir == 2)
+        {
+                AM_Project(ox + 24L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                AM_Project(ox + 24L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                AM_LineClipped(sx0, sy0, sx1, sy1, col, vw, vh);
+                AM_Project(ox + 232L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                AM_Project(ox + 232L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                AM_LineClipped(sx0, sy0, sx1, sy1, col, vw, vh);
+                if (zoom16 >= 32L)
+                {
+                        long tip_y = (sdir == 0) ? (oy + 72L) : (oy + 184L);
+                        long base_y = (sdir == 0) ? (oy + 184L) : (oy + 72L);
+                        AM_Project(ox + 56L, base_y, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                        AM_Project(ox + 128L, tip_y, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                        AM_Project(ox + 200L, base_y, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx2, &sy2);
+                        AM_LineClipped(sx0, sy0, sx1, sy1, col, vw, vh);
+                        AM_LineClipped(sx1, sy1, sx2, sy2, col, vw, vh);
+                }
+        }
+        else
+        {
+                AM_Project(ox, oy + 24L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                AM_Project(ox + 256L, oy + 24L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                AM_LineClipped(sx0, sy0, sx1, sy1, col, vw, vh);
+                AM_Project(ox, oy + 232L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                AM_Project(ox + 256L, oy + 232L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                AM_LineClipped(sx0, sy0, sx1, sy1, col, vw, vh);
+                if (zoom16 >= 32L)
+                {
+                        long tip_x = (sdir == 1) ? (ox + 184L) : (ox + 72L);
+                        long base_x = (sdir == 1) ? (ox + 72L) : (ox + 184L);
+                        AM_Project(base_x, oy + 56L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                        AM_Project(tip_x, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                        AM_Project(base_x, oy + 200L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx2, &sy2);
+                        AM_LineClipped(sx0, sy0, sx1, sy1, col, vw, vh);
+                        AM_LineClipped(sx1, sy1, sx2, sy2, col, vw, vh);
+                }
+        }
+}
+
 static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                int vw, int vh, boolean mode2_ov)
 {
-        int x, y;
+        int x, y, c;
         int half_w = vw >> 1;
         int half_h = mode2_ov ? (vh >> 1) : ((vh - 14) >> 1);
         long sin12, cos12;
         int wall_col = mode2_ov ? col_m2_wall : col_m3_wall;
-        int spec_col = mode2_ov ? col_m2_wall : col_m3_special;
+        int dark_wall_col = mode2_ov ? col_m2_wall_dark : col_m3_wall_dark;
+        int spec_col = mode2_ov ? col_m2_wall_dark : col_m3_special;
+        short player_ref_z = (short)(player_eye_z - 32);
         int sx0, sy0, sx1, sy1;
         int sx2, sy2, sx3, sy3;
+        int vis_x0, vis_x1, vis_y0, vis_y1;
 
         while (ang < 0) ang += 360;
         while (ang >= 360) ang -= 360;
         sin12 = sintable[ang] >> 4;
         cos12 = costable[ang] >> 4;
 
+        // Visible world bounds across all 4 screen corners (works at any rotation)
+        {
+                long wx[4], wy[4], wmin_x, wmax_x, wmin_y, wmax_y;
+                AM_Unproject(0, 0, cx256, cy256, ang, zoom16, half_w, half_h, &wx[0], &wy[0]);
+                AM_Unproject(vw - 1, 0, cx256, cy256, ang, zoom16, half_w, half_h, &wx[1], &wy[1]);
+                AM_Unproject(0, vh - 1, cx256, cy256, ang, zoom16, half_w, half_h, &wx[2], &wy[2]);
+                AM_Unproject(vw - 1, vh - 1, cx256, cy256, ang, zoom16, half_w, half_h, &wx[3], &wy[3]);
+                wmin_x = wmax_x = wx[0];
+                wmin_y = wmax_y = wy[0];
+                for (c = 1; c < 4; c++)
+                {
+                        if (wx[c] < wmin_x) wmin_x = wx[c];
+                        if (wx[c] > wmax_x) wmax_x = wx[c];
+                        if (wy[c] < wmin_y) wmin_y = wy[c];
+                        if (wy[c] > wmax_y) wmax_y = wy[c];
+                }
+                vis_x0 = (int)(wmin_x >> 8) - 1;
+                vis_x1 = (int)(wmax_x >> 8) + 1;
+                vis_y0 = (int)(wmin_y >> 8) - 1;
+                vis_y1 = (int)(wmax_y >> 8) + 1;
+                if (vis_x0 < 0) vis_x0 = 0;
+                if (vis_y0 < 0) vis_y0 = 0;
+                if (vis_x1 >= mapwidth) vis_x1 = mapwidth - 1;
+                if (vis_y1 >= mapheight) vis_y1 = mapheight - 1;
+        }
+
         // Mode 3 floor fill when axis-aligned (North UP), culled cleanly to visible tile range
         if (!mode2_ov && ang == 90)
         {
-                int min_tx, max_tx, min_ty, max_ty;
-                long w_left, w_top, w_right, w_bot;
-                AM_Unproject(0, 0, cx256, cy256, ang, zoom16, half_w, half_h, &w_left, &w_top);
-                AM_Unproject(vw - 1, vh - 1, cx256, cy256, ang, zoom16, half_w, half_h, &w_right, &w_bot);
-                min_tx = (int)(w_left >> 8) - 1;
-                max_tx = (int)(w_right >> 8) + 1;
-                min_ty = (int)(w_top >> 8) - 1;
-                max_ty = (int)(w_bot >> 8) + 1;
-                if (min_tx < 0) min_tx = 0;
-                if (min_ty < 0) min_ty = 0;
-                if (max_tx >= mapwidth) max_tx = mapwidth - 1;
-                if (max_ty >= mapheight) max_ty = mapheight - 1;
-
-                for (x = min_tx; x <= max_tx; x++)
+                for (x = vis_x0; x <= vis_x1; x++)
                 {
-                        for (y = min_ty; y <= max_ty; y++)
+                        for (y = vis_y0; y <= vis_y1; y++)
                         {
                                 byte tile = tilemap[x][y];
+                                byte sp_f = tileheight[x][y].special;
                                 boolean is_sec = (am_secret_disc[x][y] != 0);
                                 if (!explored[x][y])
                                         continue;
-                                if ((tile & 0x80) && tileheight[x][y].special == CELL_DOOR_PIVOT)
+                                if ((tile & 0x80) && sp_f == CELL_DOOR_PIVOT)
                                 {
                                         int pd = tile & 0x7f;
                                         if (pd < MAXDOORS && (doorposition[pd] > 0 || doorobjlist[pd].action != dr_closed))
@@ -844,8 +1303,56 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                         if (!is_sec)
                                                 continue;
                                 }
-                                if (tile != 0 && !(tile & 0x80) && tileheight[x][y].special != CELL_DIAG45 && !is_sec)
-                                        continue;
+                                if (tile != 0 && !(tile & 0x80) && !is_sec)
+                                {
+                                        if (!(explored[x][y] & EXP_FLOOR))
+                                                continue;
+                                        if (sp_f == CELL_DIAG45)
+                                        {
+                                                byte df = tilefillet[x][y];
+                                                int sy_i, h_t;
+                                                AM_Project((long)x << 8, (long)y << 8, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project((long)(x + 1) << 8, (long)(y + 1) << 8, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                if (sx1 <= sx0) sx1 = sx0 + 1;
+                                                if (sy1 <= sy0) sy1 = sy0 + 1;
+                                                h_t = sy1 - sy0;
+                                                for (sy_i = sy0; sy_i < sy1; sy_i++)
+                                                {
+                                                        int frac_y = sy_i - sy0;
+                                                        int span_w = (sx1 - sx0);
+                                                        int cut = (span_w * (frac_y * 2 + 1)) / (h_t * 2);
+                                                        int inv = span_w - cut;
+                                                        if (df == FILLET_NW)      AM_BarClipped(sx0 + inv, sy_i, cut, 1, col_m3_floor, vw, vh);
+                                                        else if (df == FILLET_NE) AM_BarClipped(sx0, sy_i, cut, 1, col_m3_floor, vw, vh);
+                                                        else if (df == FILLET_SW) AM_BarClipped(sx0 + cut, sy_i, inv, 1, col_m3_floor, vw, vh);
+                                                        else                      AM_BarClipped(sx0, sy_i, inv, 1, col_m3_floor, vw, vh);
+                                                }
+                                                continue;
+                                        }
+                                        if (sp_f == CELL_WALL_NICHE)
+                                        {
+                                                int ndir = (tileheight[x][y].flags & TH_DIR_MASK) >> 1;
+                                                int onx = x + ((ndir == 1) ? 1 : ((ndir == 3) ? -1 : 0));
+                                                int ony = y + ((ndir == 2) ? 1 : ((ndir == 0) ? -1 : 0));
+                                                long fx0 = (long)x << 8, fy0 = (long)y << 8;
+                                                long fx1 = fx0 + 256L, fy1 = fy0 + 256L;
+                                                if (onx >= 0 && onx < mapwidth && ony >= 0 && ony < mapheight &&
+                                                    tileheight[x][y].floorz - tileheight[onx][ony].floorz >= 24)
+                                                        continue;
+                                                if (ndir == 0) fy1 = fy0 + 128L;
+                                                else if (ndir == 2) fy0 = fy0 + 128L;
+                                                else if (ndir == 1) fx0 = fx0 + 128L;
+                                                else fx1 = fx0 + 128L;
+                                                AM_Project(fx0, fy0, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(fx1, fy1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                if (sx1 <= sx0) sx1 = sx0 + 1;
+                                                if (sy1 <= sy0) sy1 = sy0 + 1;
+                                                AM_BarClipped(sx0, sy0, sx1 - sx0, sy1 - sy0, col_m3_floor, vw, vh);
+                                                continue;
+                                        }
+                                        if (sp_f != CELL_PILLAR)
+                                                continue;
+                                }
 
                                 if (tile & 0x80)
                                 {
@@ -856,7 +1363,7 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                                 long oy_f = (long)y << 8;
                                                 if (doorobjlist[dnum_f].vertical)
                                                 {
-                                                        if (x > 0 && explored[x - 1][y] && AM_IsOpenOrDoor(x - 1, y))
+                                                        if (x > 0 && (explored[x - 1][y] & EXP_FLOOR) && AM_IsOpenOrDoor(x - 1, y))
                                                         {
                                                                 AM_Project(ox_f, oy_f, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                                                 AM_Project(ox_f + 128L, oy_f + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
@@ -864,7 +1371,7 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                                                 if (sy1 <= sy0) sy1 = sy0 + 1;
                                                                 AM_BarClipped(sx0, sy0, sx1 - sx0, sy1 - sy0, col_m3_floor, vw, vh);
                                                         }
-                                                        if (x + 1 < mapwidth && explored[x + 1][y] && AM_IsOpenOrDoor(x + 1, y))
+                                                        if (x + 1 < mapwidth && (explored[x + 1][y] & EXP_FLOOR) && AM_IsOpenOrDoor(x + 1, y))
                                                         {
                                                                 AM_Project(ox_f + 128L, oy_f, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                                                 AM_Project(ox_f + 256L, oy_f + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
@@ -875,7 +1382,7 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                                 }
                                                 else
                                                 {
-                                                        if (y > 0 && explored[x][y - 1] && AM_IsOpenOrDoor(x, y - 1))
+                                                        if (y > 0 && (explored[x][y - 1] & EXP_FLOOR) && AM_IsOpenOrDoor(x, y - 1))
                                                         {
                                                                 AM_Project(ox_f, oy_f, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                                                 AM_Project(ox_f + 256L, oy_f + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
@@ -883,7 +1390,7 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                                                 if (sy1 <= sy0) sy1 = sy0 + 1;
                                                                 AM_BarClipped(sx0, sy0, sx1 - sx0, sy1 - sy0, col_m3_floor, vw, vh);
                                                         }
-                                                        if (y + 1 < mapheight && explored[x][y + 1] && AM_IsOpenOrDoor(x, y + 1))
+                                                        if (y + 1 < mapheight && (explored[x][y + 1] & EXP_FLOOR) && AM_IsOpenOrDoor(x, y + 1))
                                                         {
                                                                 AM_Project(ox_f, oy_f + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                                                 AM_Project(ox_f + 256L, oy_f + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
@@ -895,6 +1402,10 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                                 continue;
                                         }
                                 }
+                                if (tile == 0 && !(explored[x][y] & EXP_FLOOR) && !is_sec)
+                                        continue;
+                                if (tile == 0 && !is_sec && AM_IsWindowSillTile(x, y))
+                                        continue;
 
                                 AM_Project((long)x << 8, (long)y << 8, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                 AM_Project((long)(x + 1) << 8, (long)(y + 1) << 8, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
@@ -902,31 +1413,32 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                 if (sy1 <= sy0) sy1 = sy0 + 1;
                                 AM_BarClipped(sx0, sy0, sx1 - sx0, sy1 - sy0,
                                               is_sec ? col_secret_disc
-                                                     : ((tileheight[x][y].special == CELL_TELEPORT) ? col_m3_tele : col_m3_floor),
+                                                     : ((sp_f == CELL_TELEPORT) ? col_m3_tele : col_m3_floor),
                                               vw, vh);
                         }
                 }
         }
 
-        // Wall, Diagonal45, Special 2D shapes, Door vectors
-        for (x = 0; x < mapwidth; x++)
+        // Wall, Diagonal45, Special 2D architectural plan (Mode 3) or pure square grid (Mode 2)
+        for (x = vis_x0; x <= vis_x1; x++)
         {
-                for (y = 0; y < mapheight; y++)
+                for (y = vis_y0; y <= vis_y1; y++)
                 {
                         byte tile;
                         byte sp;
+                        long ox, oy;
                         if (!explored[x][y])
                                 continue;
 
                         tile = tilemap[x][y];
                         sp = tileheight[x][y].special;
+                        ox = (long)x << 8;
+                        oy = (long)y << 8;
 
                         if (tile & 0x80)
                         {
                                 int dnum = tile & ~0x80;
                                 int dcol;
-                                long ox = (long)x << 8;
-                                long oy = (long)y << 8;
                                 if (sp == CELL_DOOR_PIVOT)
                                 {
                                         if (dnum >= 0 && dnum < MAXDOORS &&
@@ -942,33 +1454,39 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                                 }
                                                 continue;
                                         }
-                                        // Undiscovered pivot secret: draw like normal wall edges
-                                        if (y > 0 && explored[x][y - 1] && AM_IsOpenOrDoor(x, y - 1))
+                                        // Undiscovered pivot secret: draw like normal square wall edges
+                                        if (y > 0 && (explored[x][y] & EXP_N) && (explored[x][y - 1] & EXP_FLOOR) && AM_IsOpenOrDoor_Grid(x, y - 1))
                                         {
+                                                int ec = AM_WallEdgeColor(x, y, x, y - 1, player_ref_z, wall_col, dark_wall_col);
                                                 AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                                 AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ec, vw, vh);
                                         }
-                                        if (y + 1 < mapheight && explored[x][y + 1] && AM_IsOpenOrDoor(x, y + 1))
+                                        if (y + 1 < mapheight && (explored[x][y] & EXP_S) && (explored[x][y + 1] & EXP_FLOOR) && AM_IsOpenOrDoor_Grid(x, y + 1))
                                         {
+                                                int ec = AM_WallEdgeColor(x, y, x, y + 1, player_ref_z, wall_col, dark_wall_col);
                                                 AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                                 AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ec, vw, vh);
                                         }
-                                        if (x > 0 && explored[x - 1][y] && AM_IsOpenOrDoor(x - 1, y))
+                                        if (x > 0 && (explored[x][y] & EXP_W) && (explored[x - 1][y] & EXP_FLOOR) && AM_IsOpenOrDoor_Grid(x - 1, y))
                                         {
+                                                int ec = AM_WallEdgeColor(x, y, x - 1, y, player_ref_z, wall_col, dark_wall_col);
                                                 AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                                 AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ec, vw, vh);
                                         }
-                                        if (x + 1 < mapwidth && explored[x + 1][y] && AM_IsOpenOrDoor(x + 1, y))
+                                        if (x + 1 < mapwidth && (explored[x][y] & EXP_E) && (explored[x + 1][y] & EXP_FLOOR) && AM_IsOpenOrDoor_Grid(x + 1, y))
                                         {
+                                                int ec = AM_WallEdgeColor(x, y, x + 1, y, player_ref_z, wall_col, dark_wall_col);
                                                 AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                                 AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ec, vw, vh);
                                         }
                                         continue;
                                 }
+                                if (!(explored[x][y] & (EXP_FEATURE | EXP_FLOOR)))
+                                        continue;
                                 dcol = AM_DoorColor(dnum, mode2_ov);
                                 if (dnum >= 0 && dnum < MAXDOORS && doorobjlist[dnum].vertical)
                                 {
@@ -986,8 +1504,6 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
 
                         if (!mode2_ov && am_secret_disc[x][y] && ang != 90)
                         {
-                                long ox = (long)x << 8;
-                                long oy = (long)y << 8;
                                 AM_Project(ox + 32L, oy + 32L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                 AM_Project(ox + 224L, oy + 224L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
                                 AM_Project(ox + 224L, oy + 32L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx2, &sy2);
@@ -996,47 +1512,169 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                 AM_LineClipped(sx2, sy2, sx3, sy3, col_secret_disc, vw, vh);
                         }
 
-                        if (!mode2_ov && tile == 0)
+                        // Unified architectural vector geometry for Mode 2 (overlay) & Mode 3 (fullscreen)
+                        if (tile == 0)
                         {
-                                long ox = (long)x << 8;
-                                long oy = (long)y << 8;
-                                if (sp == CELL_TELEPORT)
+                                byte f = tilefillet[x][y];
+                                int open_wcol = AM_OpenSpecialColor(x, y, player_ref_z, wall_col, dark_wall_col);
+                                int obj_col = mode2_ov ? open_wcol : spec_col;
+                                if (!AM_IsStairOrSlope(sp))
+                                        AM_DrawRaisedSill(x, y, ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, dark_wall_col, vw, vh);
+                                if ((sp == CELL_FILL90 || sp == CELL_FILL180) && (explored[x][y] & EXP_FEATURE))
                                 {
+                                        if ((f & FILLET_NW) && ((x > 0 && (explored[x - 1][y] & EXP_N)) || (y > 0 && (explored[x][y - 1] & EXP_W)) || (explored[x][y] & EXP_FLOOR)))
+                                                AM_DrawQuarterArc(ox + 128L, oy + 128L, 128L, -1, -1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, open_wcol, vw, vh);
+                                        if ((f & FILLET_NE) && ((x + 1 < mapwidth && (explored[x + 1][y] & EXP_N)) || (y > 0 && (explored[x][y - 1] & EXP_E)) || (explored[x][y] & EXP_FLOOR)))
+                                                AM_DrawQuarterArc(ox + 128L, oy + 128L, 128L, +1, -1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, open_wcol, vw, vh);
+                                        if ((f & FILLET_SW) && ((x > 0 && (explored[x - 1][y] & EXP_S)) || (y + 1 < mapheight && (explored[x][y + 1] & EXP_W)) || (explored[x][y] & EXP_FLOOR)))
+                                                AM_DrawQuarterArc(ox + 128L, oy + 128L, 128L, -1, +1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, open_wcol, vw, vh);
+                                        if ((f & FILLET_SE) && ((x + 1 < mapwidth && (explored[x + 1][y] & EXP_S)) || (y + 1 < mapheight && (explored[x][y + 1] & EXP_E)) || (explored[x][y] & EXP_FLOOR)))
+                                                AM_DrawQuarterArc(ox + 128L, oy + 128L, 128L, +1, +1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, open_wcol, vw, vh);
+                                }
+                                else if (sp == CELL_FULL90 && (explored[x][y] & EXP_FEATURE))
+                                {
+                                        if (f & FILLET_NW) AM_DrawQuarterArc(ox + 256L, oy + 256L, 256L, -1, -1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, open_wcol, vw, vh);
+                                        if (f & FILLET_NE) AM_DrawQuarterArc(ox, oy + 256L, 256L, +1, -1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, open_wcol, vw, vh);
+                                        if (f & FILLET_SW) AM_DrawQuarterArc(ox + 256L, oy, 256L, -1, +1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, open_wcol, vw, vh);
+                                        if (f & FILLET_SE) AM_DrawQuarterArc(ox, oy, 256L, +1, +1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, open_wcol, vw, vh);
+                                }
+                                else if ((sp == CELL_QUARTERCOL || sp == CELL_CONCAVE32) && (explored[x][y] & EXP_FEATURE))
+                                {
+                                        int qcol_c = (sp == CELL_QUARTERCOL) ? obj_col : open_wcol;
+                                        if (f & FILLET_NW) AM_DrawQuarterArc(ox, oy, 128L, +1, +1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, qcol_c, vw, vh);
+                                        if (f & FILLET_NE) AM_DrawQuarterArc(ox + 256L, oy, 128L, -1, +1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, qcol_c, vw, vh);
+                                        if (f & FILLET_SW) AM_DrawQuarterArc(ox, oy + 256L, 128L, +1, -1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, qcol_c, vw, vh);
+                                        if (f & FILLET_SE) AM_DrawQuarterArc(ox + 256L, oy + 256L, 128L, -1, -1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, qcol_c, vw, vh);
+                                }
+                                else if (sp == CELL_OPEN_PILLAR && (explored[x][y] & EXP_FEATURE))
+                                {
+                                        long prad = (f == 1) ? 64L : ((f == 2) ? 32L : 124L);
+                                        AM_DrawCircleOctagon(ox + 128L, oy + 128L, prad,
+                                                             cx256, cy256, sin12, cos12, zoom16, half_w, half_h,
+                                                             obj_col, vw, vh);
+                                }
+                                else if ((sp == CELL_QUARTERBOX || sp == CELL_SMALLBOX) && (explored[x][y] & EXP_FEATURE))
+                                {
+                                        if (sp == CELL_QUARTERBOX && (f & 0x70))
+                                        {
+                                                long bx0 = ox + 64L, bx1 = ox + 192L, by0 = oy + 64L, by1 = oy + 192L;
+                                                if (f & 0x20) { by0 = oy; by1 = oy + 256L; }
+                                                else if (f & 0x40) { bx0 = ox; bx1 = ox + 256L; }
+                                                else if (f & 0x10)
+                                                {
+                                                        if (f & 1) { by0 = oy; by1 = oy + 128L; }
+                                                        else if (f & 2) { bx0 = ox + 128L; bx1 = ox + 256L; }
+                                                        else if (f & 4) { by0 = oy + 128L; by1 = oy + 256L; }
+                                                        else if (f & 8) { bx0 = ox; bx1 = ox + 128L; }
+                                                }
+                                                AM_Project(bx0, by0, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(bx1, by0, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_Project(bx1, by1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx2, &sy2);
+                                                AM_Project(bx0, by1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx3, &sy3);
+                                                if (by0 > oy || AM_SideHasOpenGap_M3(x, y - 1, 2)) AM_LineClipped(sx0, sy0, sx1, sy1, obj_col, vw, vh);
+                                                if (bx1 < ox + 256L || AM_SideHasOpenGap_M3(x + 1, y, 3)) AM_LineClipped(sx1, sy1, sx2, sy2, obj_col, vw, vh);
+                                                if (by1 < oy + 256L || AM_SideHasOpenGap_M3(x, y + 1, 0)) AM_LineClipped(sx2, sy2, sx3, sy3, obj_col, vw, vh);
+                                                if (bx0 > ox || AM_SideHasOpenGap_M3(x - 1, y, 1)) AM_LineClipped(sx3, sy3, sx0, sy0, obj_col, vw, vh);
+                                        }
+                                        else if (sp == CELL_SMALLBOX && (f & 0x10))
+                                        {
+                                                AM_Project(ox + 96L, oy + 96L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + 160L, oy + 96L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_Project(ox + 160L, oy + 160L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx2, &sy2);
+                                                AM_Project(ox + 96L, oy + 160L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx3, &sy3);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, obj_col, vw, vh);
+                                                AM_LineClipped(sx1, sy1, sx2, sy2, obj_col, vw, vh);
+                                                AM_LineClipped(sx2, sy2, sx3, sy3, obj_col, vw, vh);
+                                                AM_LineClipped(sx3, sy3, sx0, sy0, obj_col, vw, vh);
+                                        }
+                                        else
+                                        {
+                                                long side_w = (sp == CELL_SMALLBOX) ? 64L : 128L;
+                                                for (c = 0; c < 4; c++)
+                                                {
+                                                        long bx0, bx1, by0, by1;
+                                                        if (!(f & (1 << c))) continue;
+                                                        bx0 = (c == 0 || c == 2) ? ox : (ox + 256L - side_w);
+                                                        bx1 = bx0 + side_w;
+                                                        by0 = (c == 0 || c == 1) ? oy : (oy + 256L - side_w);
+                                                        by1 = by0 + side_w;
+                                                        AM_Project(bx0, by0, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                        AM_Project(bx1, by0, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                        AM_Project(bx1, by1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx2, &sy2);
+                                                        AM_Project(bx0, by1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx3, &sy3);
+                                                        if (by0 > oy || AM_SideHasOpenGap_M3(x, y - 1, 2)) AM_LineClipped(sx0, sy0, sx1, sy1, obj_col, vw, vh);
+                                                        if (bx1 < ox + 256L || AM_SideHasOpenGap_M3(x + 1, y, 3)) AM_LineClipped(sx1, sy1, sx2, sy2, obj_col, vw, vh);
+                                                        if (by1 < oy + 256L || AM_SideHasOpenGap_M3(x, y + 1, 0)) AM_LineClipped(sx2, sy2, sx3, sy3, obj_col, vw, vh);
+                                                        if (bx0 > ox || AM_SideHasOpenGap_M3(x - 1, y, 1)) AM_LineClipped(sx3, sy3, sx0, sy0, obj_col, vw, vh);
+                                                }
+                                        }
+                                }
+                                else if (sp == CELL_BRIDGE && (explored[x][y] & (EXP_FLOOR | EXP_FEATURE)))
+                                {
+                                        long bx0 = (f & 0x20) ? (ox + 64L) : ox;
+                                        long bx1 = (f & 0x20) ? (ox + 192L) : (ox + 256L);
+                                        long by0 = (f & 0x40) ? (oy + 64L) : oy;
+                                        long by1 = (f & 0x40) ? (oy + 192L) : (oy + 256L);
+                                        AM_Project(bx0, by0, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        AM_Project(bx1, by0, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                        AM_Project(bx1, by1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx2, &sy2);
+                                        AM_Project(bx0, by1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx3, &sy3);
+                                        if (f & 0x20)
+                                        {
+                                                AM_LineClipped(sx1, sy1, sx2, sy2, spec_col, vw, vh);
+                                                AM_LineClipped(sx3, sy3, sx0, sy0, spec_col, vw, vh);
+                                        }
+                                        if (f & 0x40)
+                                        {
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, spec_col, vw, vh);
+                                                AM_LineClipped(sx2, sy2, sx3, sy3, spec_col, vw, vh);
+                                        }
+                                        if (!(f & 0x60))
+                                        {
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, spec_col, vw, vh);
+                                                AM_LineClipped(sx1, sy1, sx2, sy2, spec_col, vw, vh);
+                                                AM_LineClipped(sx2, sy2, sx3, sy3, spec_col, vw, vh);
+                                                AM_LineClipped(sx3, sy3, sx0, sy0, spec_col, vw, vh);
+                                        }
+                                        if (zoom16 >= 64L && (tileheight[x][y].flags2 & (TH2_BRIDGE_COL32 | TH2_BRIDGE_COL16 | TH2_BRIDGE_SQ16 | TH2_BRIDGE_SQ32)))
+                                        {
+                                                long prad = (tileheight[x][y].flags2 & (TH2_BRIDGE_COL32 | TH2_BRIDGE_SQ32)) ? 48L : 24L;
+                                                AM_DrawCircleOctagon(ox + 128L, oy + 128L, prad,
+                                                                     cx256, cy256, sin12, cos12, zoom16, half_w, half_h,
+                                                                     spec_col, vw, vh);
+                                        }
+                                }
+                                else if (sp == CELL_PANEL && (explored[x][y] & EXP_FEATURE))
+                                {
+                                        if (f == 0)      { AM_Project(ox, oy + 8L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0); AM_Project(ox + 256L, oy + 8L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1); }
+                                        else if (f == 1) { AM_Project(ox + 248L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0); AM_Project(ox + 248L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1); }
+                                        else if (f == 2) { AM_Project(ox, oy + 248L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0); AM_Project(ox + 256L, oy + 248L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1); }
+                                        else if (f == 3) { AM_Project(ox + 8L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0); AM_Project(ox + 8L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1); }
+                                        else if (f == 5) { AM_Project(ox + 128L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0); AM_Project(ox + 128L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1); }
+                                        else             { AM_Project(ox, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0); AM_Project(ox + 256L, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1); }
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, obj_col, vw, vh);
+                                }
+                                else if (sp == CELL_TELEPORT && (explored[x][y] & (EXP_FLOOR | EXP_FEATURE)))
+                                {
+                                        int tele_c = mode2_ov ? col_m2_door : col_m3_tele;
                                         AM_Project(ox + 64L, oy + 64L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                         AM_Project(ox + 192L, oy + 192L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
                                         AM_Project(ox + 192L, oy + 64L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx2, &sy2);
                                         AM_Project(ox + 64L, oy + 192L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx3, &sy3);
-                                        AM_LineClipped(sx0, sy0, sx1, sy1, col_m3_tele, vw, vh);
-                                        AM_LineClipped(sx2, sy2, sx3, sy3, col_m3_tele, vw, vh);
-                                }
-                                else if (sp == CELL_OPEN_PILLAR)
-                                {
-                                        AM_DrawCircleOctagon(ox + 128L, oy + 128L, 76L,
-                                                             cx256, cy256, sin12, cos12, zoom16, half_w, half_h,
-                                                             spec_col, vw, vh);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, tele_c, vw, vh);
+                                        AM_LineClipped(sx2, sy2, sx3, sy3, tele_c, vw, vh);
                                 }
                                 else if ((sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 || sp == CELL_STAIR_8 ||
-                                          sp == CELL_STAIR_CURVE || sp == CELL_STAIR_SQ_CURVE) && zoom16 >= 64L)
+                                          sp == CELL_STAIR_CURVE || sp == CELL_STAIR_SQ_CURVE) && zoom16 >= 24L &&
+                                         (explored[x][y] & (EXP_FLOOR | EXP_FEATURE)))
                                 {
-                                        byte sdir = (tileheight[x][y].flags & TH_DIR_MASK) >> 1;
-                                        int t;
-                                        for (t = 1; t <= 3; t++)
-                                        {
-                                                long u = (long)(t * 64);
-                                                if (sdir == 0 || sdir == 2)
-                                                {
-                                                        AM_Project(ox + 32L, oy + u, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                                        AM_Project(ox + 224L, oy + u, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                }
-                                                else
-                                                {
-                                                        AM_Project(ox + u, oy + 32L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                                        AM_Project(ox + u, oy + 224L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                }
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, spec_col, vw, vh);
-                                        }
+                                        AM_DrawStairLines(x, y, ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, spec_col, vw, vh);
                                 }
-                                else if (sp == CELL_TRAPDOOR && zoom16 >= 64L)
+                                else if (sp == CELL_SLOPE && zoom16 >= 24L && (explored[x][y] & (EXP_FLOOR | EXP_FEATURE)))
+                                {
+                                        AM_DrawSlopeLines(x, y, ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, spec_col, vw, vh);
+                                }
+                                else if (sp == CELL_TRAPDOOR && zoom16 >= 64L && (explored[x][y] & (EXP_FLOOR | EXP_FEATURE)))
                                 {
                                         AM_Project(ox + 48L, oy + 48L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                         AM_Project(ox + 208L, oy + 48L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
@@ -1050,100 +1688,236 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                 continue;
                         }
 
-                        if (tile == 0)
-                                continue;
-
                         if (sp == CELL_DIAG45)
                         {
                                 byte df = tilefillet[x][y];
-                                long ox = (long)x << 8;
-                                long oy = (long)y << 8;
-                                if (df == FILLET_NW || df == FILLET_SE)
+                                if (explored[x][y] & EXP_FEATURE)
                                 {
-                                        AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        int dcol = AM_Diag45Color(x, y, df, player_ref_z, wall_col, dark_wall_col);
+                                        if (df == FILLET_NW || df == FILLET_SE)
+                                        {
+                                                AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, dcol, vw, vh);
+                                        }
+                                        else
+                                        {
+                                                AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, dcol, vw, vh);
+                                        }
+                                }
+                                if ((df == FILLET_NW || df == FILLET_NE) && y > 0 && (explored[x][y] & EXP_N) && (explored[x][y - 1] & EXP_FLOOR) && AM_SideHasOpenGap_M3(x, y - 1, 2))
+                                {
+                                        int ec = AM_WallEdgeColor(x, y, x, y - 1, player_ref_z, wall_col, dark_wall_col);
+                                        AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, ec, vw, vh);
+                                }
+                                if ((df == FILLET_SW || df == FILLET_SE) && y + 1 < mapheight && (explored[x][y] & EXP_S) && (explored[x][y + 1] & EXP_FLOOR) && AM_SideHasOpenGap_M3(x, y + 1, 0))
+                                {
+                                        int ec = AM_WallEdgeColor(x, y, x, y + 1, player_ref_z, wall_col, dark_wall_col);
+                                        AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, ec, vw, vh);
+                                }
+                                if ((df == FILLET_NW || df == FILLET_SW) && x > 0 && (explored[x][y] & EXP_W) && (explored[x - 1][y] & EXP_FLOOR) && AM_SideHasOpenGap_M3(x - 1, y, 1))
+                                {
+                                        int ec = AM_WallEdgeColor(x, y, x - 1, y, player_ref_z, wall_col, dark_wall_col);
+                                        AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
                                         AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                        AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, ec, vw, vh);
+                                }
+                                if ((df == FILLET_NE || df == FILLET_SE) && x + 1 < mapwidth && (explored[x][y] & EXP_E) && (explored[x + 1][y] & EXP_FLOOR) && AM_SideHasOpenGap_M3(x + 1, y, 3))
+                                {
+                                        int ec = AM_WallEdgeColor(x, y, x + 1, y, player_ref_z, wall_col, dark_wall_col);
+                                        AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, ec, vw, vh);
+                                }
+                                continue;
+                        }
+
+                        if (sp == CELL_PILLAR)
+                        {
+                                if (explored[x][y] & EXP_FEATURE)
+                                {
+                                        int pcol = mode2_ov ? AM_OpenSpecialColor(x, y, player_ref_z, wall_col, dark_wall_col) : spec_col;
+                                        AM_DrawCircleOctagon(ox + 128L, oy + 128L, 124L,
+                                                             cx256, cy256, sin12, cos12, zoom16, half_w, half_h,
+                                                             pcol, vw, vh);
+                                }
+                                continue;
+                        }
+
+                        if (sp == CELL_WALL_NICHE)
+                        {
+                                int ndir = (tileheight[x][y].flags & TH_DIR_MASK) >> 1;
+                                int onx = x + ((ndir == 1) ? 1 : ((ndir == 3) ? -1 : 0));
+                                int ony = y + ((ndir == 2) ? 1 : ((ndir == 0) ? -1 : 0));
+                                boolean has_sill = (boolean)(onx >= 0 && onx < mapwidth && ony >= 0 && ony < mapheight &&
+                                                             tileheight[x][y].floorz - tileheight[onx][ony].floorz >= 24);
+                                int ncol = AM_IsTileSameLevel(onx, ony, player_ref_z) ? wall_col : dark_wall_col;
+                                if (!(explored[x][y] & EXP_FEATURE))
+                                        continue;
+                                if (ndir == 0)
+                                {
+                                        if (has_sill)
+                                        {
+                                                AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                                        }
+                                        AM_Project(ox, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        AM_Project(ox + 256L, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, ncol, vw, vh);
+                                        if (!(x > 0 && tilemap[x - 1][y] != 0 && tileheight[x - 1][y].special == CELL_WALL_NICHE && ((tileheight[x - 1][y].flags & TH_DIR_MASK) >> 1) == 0))
+                                        {
+                                                AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ncol, vw, vh);
+                                        }
+                                        if (!(x + 1 < mapwidth && tilemap[x + 1][y] != 0 && tileheight[x + 1][y].special == CELL_WALL_NICHE && ((tileheight[x + 1][y].flags & TH_DIR_MASK) >> 1) == 0))
+                                        {
+                                                AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + 256L, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ncol, vw, vh);
+                                        }
+                                }
+                                else if (ndir == 2)
+                                {
+                                        if (has_sill)
+                                        {
+                                                AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                                        }
+                                        AM_Project(ox, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        AM_Project(ox + 256L, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, ncol, vw, vh);
+                                        if (!(x > 0 && tilemap[x - 1][y] != 0 && tileheight[x - 1][y].special == CELL_WALL_NICHE && ((tileheight[x - 1][y].flags & TH_DIR_MASK) >> 1) == 2))
+                                        {
+                                                AM_Project(ox, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ncol, vw, vh);
+                                        }
+                                        if (!(x + 1 < mapwidth && tilemap[x + 1][y] != 0 && tileheight[x + 1][y].special == CELL_WALL_NICHE && ((tileheight[x + 1][y].flags & TH_DIR_MASK) >> 1) == 2))
+                                        {
+                                                AM_Project(ox + 256L, oy + 128L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ncol, vw, vh);
+                                        }
+                                }
+                                else if (ndir == 1)
+                                {
+                                        if (has_sill)
+                                        {
+                                                AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                                        }
+                                        AM_Project(ox + 128L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        AM_Project(ox + 128L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, ncol, vw, vh);
+                                        if (!(y > 0 && tilemap[x][y - 1] != 0 && tileheight[x][y - 1].special == CELL_WALL_NICHE && ((tileheight[x][y - 1].flags & TH_DIR_MASK) >> 1) == 1))
+                                        {
+                                                AM_Project(ox + 128L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ncol, vw, vh);
+                                        }
+                                        if (!(y + 1 < mapheight && tilemap[x][y + 1] != 0 && tileheight[x][y + 1].special == CELL_WALL_NICHE && ((tileheight[x][y + 1].flags & TH_DIR_MASK) >> 1) == 1))
+                                        {
+                                                AM_Project(ox + 128L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ncol, vw, vh);
+                                        }
                                 }
                                 else
                                 {
-                                        AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                        AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                        AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
-                                }
-                                if ((df == FILLET_NW || df == FILLET_NE) && y > 0 && explored[x][y - 1] && AM_IsOpenOrDoor(x, y - 1))
-                                {
-                                        AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                        AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                        AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
-                                }
-                                if ((df == FILLET_SW || df == FILLET_SE) && y + 1 < mapheight && explored[x][y + 1] && AM_IsOpenOrDoor(x, y + 1))
-                                {
-                                        AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                        AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                        AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
-                                }
-                                if ((df == FILLET_NW || df == FILLET_SW) && x > 0 && explored[x - 1][y] && AM_IsOpenOrDoor(x - 1, y))
-                                {
-                                        AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                        AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                        AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
-                                }
-                                if ((df == FILLET_NE || df == FILLET_SE) && x + 1 < mapwidth && explored[x + 1][y] && AM_IsOpenOrDoor(x + 1, y))
-                                {
-                                        AM_Project(ox + 256L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                        AM_Project(ox + 256L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                        AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
+                                        if (has_sill)
+                                        {
+                                                AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, dark_wall_col, vw, vh);
+                                        }
+                                        AM_Project(ox + 128L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                        AM_Project(ox + 128L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                        AM_LineClipped(sx0, sy0, sx1, sy1, ncol, vw, vh);
+                                        if (!(y > 0 && tilemap[x][y - 1] != 0 && tileheight[x][y - 1].special == CELL_WALL_NICHE && ((tileheight[x][y - 1].flags & TH_DIR_MASK) >> 1) == 3))
+                                        {
+                                                AM_Project(ox, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + 128L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ncol, vw, vh);
+                                        }
+                                        if (!(y + 1 < mapheight && tilemap[x][y + 1] != 0 && tileheight[x][y + 1].special == CELL_WALL_NICHE && ((tileheight[x][y + 1].flags & TH_DIR_MASK) >> 1) == 3))
+                                        {
+                                                AM_Project(ox, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + 128L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ncol, vw, vh);
+                                        }
                                 }
                                 continue;
                         }
 
-                        if (sp == CELL_PILLAR || sp == CELL_OPEN_PILLAR)
+                        // Standard solid wall (with 2D bevel/curve corner trimming and exact open-neighbor trimming)
                         {
-                                long ox = (long)x << 8;
-                                long oy = (long)y << 8;
-                                AM_DrawCircleOctagon(ox + 128L, oy + 128L, 72L,
-                                                     cx256, cy256, sin12, cos12, zoom16, half_w, half_h,
-                                                     spec_col, vw, vh);
-                                continue;
-                        }
+                                byte bf = tilefillet[x][y];
+                                long bev_q = 0L;
+                                if (sp == CELL_BEVEL90)
+                                        bev_q = 64L;
+                                else if (sp == CELL_BEVEL50 || sp == CELL_BEVEL_CURVE)
+                                        bev_q = 128L;
 
-                        // Standard solid wall (with 2D bevel corner chamfer simplification if special corner)
-                        {
-                                long ox = (long)x << 8;
-                                long oy = (long)y << 8;
-                                if (!mode2_ov && (sp == CELL_BEVEL_CURVE || sp == CELL_BEVEL90 || sp == CELL_BEVEL50 ||
-                                                  sp == CELL_FILL90 || sp == CELL_FULL90))
+                                if (bev_q > 0L && (explored[x][y] & EXP_FEATURE))
                                 {
-                                        byte bf = tilefillet[x][y];
-                                        if (bf & FILLET_NW)
+                                        boolean vis_nw = (boolean)((x > 0 && (explored[x - 1][y] & EXP_FLOOR)) || (y > 0 && (explored[x][y - 1] & EXP_FLOOR)));
+                                        boolean vis_ne = (boolean)((x + 1 < mapwidth && (explored[x + 1][y] & EXP_FLOOR)) || (y > 0 && (explored[x][y - 1] & EXP_FLOOR)));
+                                        boolean vis_sw = (boolean)((x > 0 && (explored[x - 1][y] & EXP_FLOOR)) || (y + 1 < mapheight && (explored[x][y + 1] & EXP_FLOOR)));
+                                        boolean vis_se = (boolean)((x + 1 < mapwidth && (explored[x + 1][y] & EXP_FLOOR)) || (y + 1 < mapheight && (explored[x][y + 1] & EXP_FLOOR)));
+                                        int c_nw = AM_CornerWallColor(x, y, x - 1, y, x, y - 1, player_ref_z, wall_col, dark_wall_col);
+                                        int c_ne = AM_CornerWallColor(x, y, x + 1, y, x, y - 1, player_ref_z, wall_col, dark_wall_col);
+                                        int c_sw = AM_CornerWallColor(x, y, x - 1, y, x, y + 1, player_ref_z, wall_col, dark_wall_col);
+                                        int c_se = AM_CornerWallColor(x, y, x + 1, y, x, y + 1, player_ref_z, wall_col, dark_wall_col);
+                                        if (sp == CELL_BEVEL_CURVE)
                                         {
-                                                AM_Project(ox + 112L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                                AM_Project(ox, oy + 112L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, spec_col, vw, vh);
+                                                if ((bf & FILLET_NW) && vis_nw) AM_DrawQuarterArc(ox + 128L, oy + 128L, 128L, -1, -1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, c_nw, vw, vh);
+                                                if ((bf & FILLET_NE) && vis_ne) AM_DrawQuarterArc(ox + 128L, oy + 128L, 128L, +1, -1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, c_ne, vw, vh);
+                                                if ((bf & FILLET_SW) && vis_sw) AM_DrawQuarterArc(ox + 128L, oy + 128L, 128L, -1, +1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, c_sw, vw, vh);
+                                                if ((bf & FILLET_SE) && vis_se) AM_DrawQuarterArc(ox + 128L, oy + 128L, 128L, +1, +1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, c_se, vw, vh);
                                         }
-                                        if (bf & FILLET_NE)
+                                        else
                                         {
-                                                AM_Project(ox + 144L, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                                AM_Project(ox + 256L, oy + 112L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, spec_col, vw, vh);
-                                        }
-                                        if (bf & FILLET_SW)
-                                        {
-                                                AM_Project(ox, oy + 144L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                                AM_Project(ox + 112L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, spec_col, vw, vh);
-                                        }
-                                        if (bf & FILLET_SE)
-                                        {
-                                                AM_Project(ox + 256L, oy + 144L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                                AM_Project(ox + 144L, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, spec_col, vw, vh);
+                                                if ((bf & FILLET_NW) && vis_nw)
+                                                {
+                                                        AM_Project(ox + bev_q, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                        AM_Project(ox, oy + bev_q, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                        AM_LineClipped(sx0, sy0, sx1, sy1, c_nw, vw, vh);
+                                                }
+                                                if ((bf & FILLET_NE) && vis_ne)
+                                                {
+                                                        AM_Project(ox + 256L - bev_q, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                        AM_Project(ox + 256L, oy + bev_q, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                        AM_LineClipped(sx0, sy0, sx1, sy1, c_ne, vw, vh);
+                                                }
+                                                if ((bf & FILLET_SW) && vis_sw)
+                                                {
+                                                        AM_Project(ox, oy + 256L - bev_q, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                        AM_Project(ox + bev_q, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                        AM_LineClipped(sx0, sy0, sx1, sy1, c_sw, vw, vh);
+                                                }
+                                                if ((bf & FILLET_SE) && vis_se)
+                                                {
+                                                        AM_Project(ox + 256L, oy + 256L - bev_q, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                        AM_Project(ox + 256L - bev_q, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                        AM_LineClipped(sx0, sy0, sx1, sy1, c_se, vw, vh);
+                                                }
                                         }
                                 }
 
-                                if (y > 0 && explored[x][y - 1] && AM_IsOpenOrDoor(x, y - 1))
+                                if (y > 0 && (explored[x][y] & EXP_N) && (explored[x][y - 1] & EXP_FLOOR) && AM_SideHasOpenGap_M3(x, y - 1, 2))
                                 {
-                                        long x0e = ox, x1e = ox + 256L;
+                                        long t0 = (bev_q && (bf & FILLET_NW)) ? bev_q : 0L;
+                                        long t1 = (bev_q && (bf & FILLET_NE)) ? (256L - bev_q) : 256L;
                                         byte adj = tilemap[x][y - 1];
                                         if (adj & 0x80)
                                         {
@@ -1151,23 +1925,27 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                                 if (dn < MAXDOORS && doorobjlist[dn].vertical &&
                                                     doorobjlist[dn].action == dr_closed && doorposition[dn] == 0)
                                                 {
-                                                        boolean eL = (boolean)(x > 0 && explored[x - 1][y - 1]);
-                                                        boolean eR = (boolean)(x + 1 < mapwidth && explored[x + 1][y - 1]);
-                                                        if (!eL && eR) x0e = ox + 128L;
-                                                        else if (eL && !eR) x1e = ox + 128L;
-                                                        else if (!eL && !eR) x1e = x0e;
+                                                        boolean eL = (boolean)(x > 0 && (explored[x - 1][y - 1] & EXP_FLOOR));
+                                                        boolean eR = (boolean)(x + 1 < mapwidth && (explored[x + 1][y - 1] & EXP_FLOOR));
+                                                        if (!eL && eR && t0 < 128L) t0 = 128L;
+                                                        else if (eL && !eR && t1 > 128L) t1 = 128L;
+                                                        else if (!eL && !eR) t1 = t0;
                                                 }
                                         }
-                                        if (x1e > x0e)
+                                        else
+                                                AM_TrimOpenNeighborSide(x, y - 1, 0, &t0, &t1);
+                                        if (t1 > t0)
                                         {
-                                                AM_Project(x0e, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                                AM_Project(x1e, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
+                                                int ec = AM_WallEdgeColor(x, y, x, y - 1, player_ref_z, wall_col, dark_wall_col);
+                                                AM_Project(ox + t0, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + t1, oy, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ec, vw, vh);
                                         }
                                 }
-                                if (y + 1 < mapheight && explored[x][y + 1] && AM_IsOpenOrDoor(x, y + 1))
+                                if (y + 1 < mapheight && (explored[x][y] & EXP_S) && (explored[x][y + 1] & EXP_FLOOR) && AM_SideHasOpenGap_M3(x, y + 1, 0))
                                 {
-                                        long x0e = ox, x1e = ox + 256L;
+                                        long t0 = (bev_q && (bf & FILLET_SW)) ? bev_q : 0L;
+                                        long t1 = (bev_q && (bf & FILLET_SE)) ? (256L - bev_q) : 256L;
                                         byte adj = tilemap[x][y + 1];
                                         if (adj & 0x80)
                                         {
@@ -1175,23 +1953,27 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                                 if (dn < MAXDOORS && doorobjlist[dn].vertical &&
                                                     doorobjlist[dn].action == dr_closed && doorposition[dn] == 0)
                                                 {
-                                                        boolean eL = (boolean)(x > 0 && explored[x - 1][y + 1]);
-                                                        boolean eR = (boolean)(x + 1 < mapwidth && explored[x + 1][y + 1]);
-                                                        if (!eL && eR) x0e = ox + 128L;
-                                                        else if (eL && !eR) x1e = ox + 128L;
-                                                        else if (!eL && !eR) x1e = x0e;
+                                                        boolean eL = (boolean)(x > 0 && (explored[x - 1][y + 1] & EXP_FLOOR));
+                                                        boolean eR = (boolean)(x + 1 < mapwidth && (explored[x + 1][y + 1] & EXP_FLOOR));
+                                                        if (!eL && eR && t0 < 128L) t0 = 128L;
+                                                        else if (eL && !eR && t1 > 128L) t1 = 128L;
+                                                        else if (!eL && !eR) t1 = t0;
                                                 }
                                         }
-                                        if (x1e > x0e)
+                                        else
+                                                AM_TrimOpenNeighborSide(x, y + 1, 2, &t0, &t1);
+                                        if (t1 > t0)
                                         {
-                                                AM_Project(x0e, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                                AM_Project(x1e, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
+                                                int ec = AM_WallEdgeColor(x, y, x, y + 1, player_ref_z, wall_col, dark_wall_col);
+                                                AM_Project(ox + t0, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + t1, oy + 256L, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ec, vw, vh);
                                         }
                                 }
-                                if (x > 0 && explored[x - 1][y] && AM_IsOpenOrDoor(x - 1, y))
+                                if (x > 0 && (explored[x][y] & EXP_W) && (explored[x - 1][y] & EXP_FLOOR) && AM_SideHasOpenGap_M3(x - 1, y, 1))
                                 {
-                                        long y0e = oy, y1e = oy + 256L;
+                                        long t0 = (bev_q && (bf & FILLET_NW)) ? bev_q : 0L;
+                                        long t1 = (bev_q && (bf & FILLET_SW)) ? (256L - bev_q) : 256L;
                                         byte adj = tilemap[x - 1][y];
                                         if (adj & 0x80)
                                         {
@@ -1199,23 +1981,27 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                                 if (dn < MAXDOORS && !doorobjlist[dn].vertical &&
                                                     doorobjlist[dn].action == dr_closed && doorposition[dn] == 0)
                                                 {
-                                                        boolean eT = (boolean)(y > 0 && explored[x - 1][y - 1]);
-                                                        boolean eB = (boolean)(y + 1 < mapheight && explored[x - 1][y + 1]);
-                                                        if (!eT && eB) y0e = oy + 128L;
-                                                        else if (eT && !eB) y1e = oy + 128L;
-                                                        else if (!eT && !eB) y1e = y0e;
+                                                        boolean eT = (boolean)(y > 0 && (explored[x - 1][y - 1] & EXP_FLOOR));
+                                                        boolean eB = (boolean)(y + 1 < mapheight && (explored[x - 1][y + 1] & EXP_FLOOR));
+                                                        if (!eT && eB && t0 < 128L) t0 = 128L;
+                                                        else if (eT && !eB && t1 > 128L) t1 = 128L;
+                                                        else if (!eT && !eB) t1 = t0;
                                                 }
                                         }
-                                        if (y1e > y0e)
+                                        else
+                                                AM_TrimOpenNeighborSide(x - 1, y, 3, &t0, &t1);
+                                        if (t1 > t0)
                                         {
-                                                AM_Project(ox, y0e, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                                AM_Project(ox, y1e, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
+                                                int ec = AM_WallEdgeColor(x, y, x - 1, y, player_ref_z, wall_col, dark_wall_col);
+                                                AM_Project(ox, oy + t0, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox, oy + t1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ec, vw, vh);
                                         }
                                 }
-                                if (x + 1 < mapwidth && explored[x + 1][y] && AM_IsOpenOrDoor(x + 1, y))
+                                if (x + 1 < mapwidth && (explored[x][y] & EXP_E) && (explored[x + 1][y] & EXP_FLOOR) && AM_SideHasOpenGap_M3(x + 1, y, 3))
                                 {
-                                        long y0e = oy, y1e = oy + 256L;
+                                        long t0 = (bev_q && (bf & FILLET_NE)) ? bev_q : 0L;
+                                        long t1 = (bev_q && (bf & FILLET_SE)) ? (256L - bev_q) : 256L;
                                         byte adj = tilemap[x + 1][y];
                                         if (adj & 0x80)
                                         {
@@ -1223,20 +2009,65 @@ static void AM_DrawVectorWorld(long cx256, long cy256, int ang, long zoom16,
                                                 if (dn < MAXDOORS && !doorobjlist[dn].vertical &&
                                                     doorobjlist[dn].action == dr_closed && doorposition[dn] == 0)
                                                 {
-                                                        boolean eT = (boolean)(y > 0 && explored[x + 1][y - 1]);
-                                                        boolean eB = (boolean)(y + 1 < mapheight && explored[x + 1][y + 1]);
-                                                        if (!eT && eB) y0e = oy + 128L;
-                                                        else if (eT && !eB) y1e = oy + 128L;
-                                                        else if (!eT && !eB) y1e = y0e;
+                                                        boolean eT = (boolean)(y > 0 && (explored[x + 1][y - 1] & EXP_FLOOR));
+                                                        boolean eB = (boolean)(y + 1 < mapheight && (explored[x + 1][y + 1] & EXP_FLOOR));
+                                                        if (!eT && eB && t0 < 128L) t0 = 128L;
+                                                        else if (eT && !eB && t1 > 128L) t1 = 128L;
+                                                        else if (!eT && !eB) t1 = t0;
                                                 }
                                         }
-                                        if (y1e > y0e)
+                                        else
+                                                AM_TrimOpenNeighborSide(x + 1, y, 1, &t0, &t1);
+                                        if (t1 > t0)
                                         {
-                                                AM_Project(ox + 256L, y0e, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
-                                                AM_Project(ox + 256L, y1e, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
-                                                AM_LineClipped(sx0, sy0, sx1, sy1, wall_col, vw, vh);
+                                                int ec = AM_WallEdgeColor(x, y, x + 1, y, player_ref_z, wall_col, dark_wall_col);
+                                                AM_Project(ox + 256L, oy + t0, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                                                AM_Project(ox + 256L, oy + t1, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx1, &sy1);
+                                                AM_LineClipped(sx0, sy0, sx1, sy1, ec, vw, vh);
                                         }
                                 }
+                        }
+                }
+        }
+
+        // Mode 3: dots ("bollini") for blocking static sprites (columns, barrels, tables, etc.)
+        if (!mode2_ov)
+        {
+                statobj_t *so;
+                for (so = &statobjlist[0]; so < laststatobj; so++)
+                {
+                        int stx, sty, bcol;
+                        long sx256, sy256;
+                        if (so->shapenum == -1 || !(so->custom_pos & 4) || so->z_mode == 1)
+                                continue;
+                        stx = (int)so->tilex;
+                        sty = (int)so->tiley;
+                        if (stx < vis_x0 || stx > vis_x1 || sty < vis_y0 || sty > vis_y1)
+                                continue;
+                        if (!(explored[stx][sty] & (EXP_FLOOR | EXP_FEATURE)))
+                                continue;
+                        sx256 = (so->custom_pos & 1) ? (so->wx >> 8) : (((long)stx << 8) + 128L);
+                        sy256 = (so->custom_pos & 1) ? (so->wy >> 8) : (((long)sty << 8) + 128L);
+                        AM_Project(sx256, sy256, cx256, cy256, sin12, cos12, zoom16, half_w, half_h, &sx0, &sy0);
+                        if (sx0 < -3 || sx0 >= vw + 3 || sy0 < -3 || sy0 >= vh + 3)
+                                continue;
+                        bcol = AM_IsTileSameLevel(stx, sty, player_ref_z) ? wall_col : dark_wall_col;
+                        if (zoom16 >= 224L)
+                        {
+                                AM_BarClipped(sx0 - 1, sy0 - 2, 3, 5, bcol, vw, vh);
+                                AM_BarClipped(sx0 - 2, sy0 - 1, 5, 3, bcol, vw, vh);
+                        }
+                        else if (zoom16 >= 112L)
+                        {
+                                AM_BarClipped(sx0 - 1, sy0 - 1, 3, 3, bcol, vw, vh);
+                        }
+                        else if (zoom16 >= 48L)
+                        {
+                                AM_BarClipped(sx0 - 1, sy0 - 1, 2, 2, bcol, vw, vh);
+                        }
+                        else
+                        {
+                                AM_BarClipped(sx0, sy0, 1, 1, bcol, vw, vh);
                         }
                 }
         }
@@ -1597,6 +2428,7 @@ static void AM_UpdateMode3AutoFit(int vw, int vh)
 void Automap_ResetGame(void)
 {
         memset(am_level_mask, 0, sizeof(am_level_mask));
+        memset(am_level_sides, 0, sizeof(am_level_sides));
         memset(am_secret_mask, 0, sizeof(am_secret_mask));
         memset(am_secret_disc, 0, sizeof(am_secret_disc));
         memset(map_pins, 0, sizeof(map_pins));
@@ -1639,7 +2471,7 @@ void Automap_MarkSecret(int x, int y)
         if ((unsigned)x < (unsigned)mapwidth && (unsigned)y < (unsigned)mapheight)
         {
                 am_secret_disc[x][y] = 1;
-                explored[x][y] = 1;
+                explored[x][y] |= EXP_ALL;
         }
 }
 
@@ -1651,7 +2483,7 @@ void Automap_UpdateExplored(void)
         if (player->tilex < (word)mapwidth &&
             player->tiley < (word)mapheight)
         {
-                explored[player->tilex][player->tiley] = 1;
+                explored[player->tilex][player->tiley] |= EXP_FLOOR;
                 spotvis[player->tilex][player->tiley] = 1;
         }
 }
@@ -1666,7 +2498,7 @@ void Automap_SaveSidecar(int slot)
         char fname[16];
         FILE *fp;
         int i, lvl, non_zero_cnt = 0;
-        byte comp_buf[520];
+        static byte comp_buf[4300];
 
         if (slot < 0 || slot > 9)
                 return;
@@ -1693,12 +2525,12 @@ void Automap_SaveSidecar(int slot)
                 fclose(fp);
         }
 
-        // 2. Save RLE-compressed explored & secret bitmasks (SAVEEXP<N>.BIN v2)
+        // 2. Save RLE-compressed explored, secret & per-face masks (SAVEEXP<N>.BIN v3)
         sprintf(fname, "SAVEEXP%d.BIN", slot);
         fp = fopen(fname, "wb");
         if (fp)
         {
-                word ver = 2;
+                word ver = 3;
                 word cnt_w;
                 for (lvl = 0; lvl < AM_MAX_LEVELS; lvl++)
                 {
@@ -1733,8 +2565,8 @@ void Automap_SaveSidecar(int slot)
                                 byte lid = (byte)lvl;
                                 int clen = AM_CompressRLE(am_level_mask[lvl], AM_MASK_BYTES, comp_buf);
                                 word cw = (word)clen;
-                                int slen;
-                                word sw;
+                                int slen, flen;
+                                word sw, fw;
                                 fwrite(&lid, 1, 1, fp);
                                 fwrite(&cw, sizeof(word), 1, fp);
                                 fwrite(comp_buf, 1, clen, fp);
@@ -1742,6 +2574,10 @@ void Automap_SaveSidecar(int slot)
                                 sw = (word)slen;
                                 fwrite(&sw, sizeof(word), 1, fp);
                                 fwrite(comp_buf, 1, slen, fp);
+                                flen = AM_CompressRLE(am_level_sides[lvl], MAPSIZE * MAPSIZE, comp_buf);
+                                fw = (word)flen;
+                                fwrite(&fw, sizeof(word), 1, fp);
+                                fwrite(comp_buf, 1, flen, fp);
                         }
                 }
                 fclose(fp);
@@ -1752,13 +2588,14 @@ void Automap_LoadSidecar(int slot)
 {
         char fname[16];
         FILE *fp;
-        byte comp_buf[520];
+        static byte comp_buf[4300];
         int cur_lvl = AM_CurLevelId();
 
         if (slot < 0 || slot > 9)
                 return;
 
         memset(am_level_mask, 0, sizeof(am_level_mask));
+        memset(am_level_sides, 0, sizeof(am_level_sides));
         memset(am_secret_mask, 0, sizeof(am_secret_mask));
         memset(am_secret_disc, 0, sizeof(am_secret_disc));
         memset(map_pins, 0, sizeof(map_pins));
@@ -1772,7 +2609,7 @@ void Automap_LoadSidecar(int slot)
                 char magic[4];
                 word ver = 0, cnt_w = 0;
                 if (fread(magic, 1, 4, fp) == 4 && memcmp(magic, "WMEX", 4) == 0 &&
-                    fread(&ver, sizeof(word), 1, fp) == 1 && (ver == 1 || ver == 2) &&
+                    fread(&ver, sizeof(word), 1, fp) == 1 && (ver >= 1 && ver <= 3) &&
                     fread(&cnt_w, sizeof(word), 1, fp) == 1)
                 {
                         int i;
@@ -1798,6 +2635,16 @@ void Automap_LoadSidecar(int slot)
                                         if ((int)lid < AM_MAX_LEVELS)
                                                 AM_DecompressRLE(comp_buf, (int)sw, am_secret_mask[lid], AM_MASK_BYTES);
                                 }
+                                if (ver >= 3)
+                                {
+                                        word fw = 0;
+                                        if (fread(&fw, sizeof(word), 1, fp) != 1 || fw > sizeof(comp_buf))
+                                                break;
+                                        if (fread(comp_buf, 1, fw, fp) != fw)
+                                                break;
+                                        if ((int)lid < AM_MAX_LEVELS)
+                                                AM_DecompressRLE(comp_buf, (int)fw, am_level_sides[lid], MAPSIZE * MAPSIZE);
+                                }
                         }
                 }
                 fclose(fp);
@@ -1806,7 +2653,7 @@ void Automap_LoadSidecar(int slot)
         am_active_level = cur_lvl;
         AM_UnpackLevelToExplored(cur_lvl);
         if (player && player->tilex < (word)mapwidth && player->tiley < (word)mapheight)
-                explored[player->tilex][player->tiley] = 1;
+                explored[player->tilex][player->tiley] |= EXP_FLOOR;
 
         // 2. Load plain-text pins (SAVEPIN<N>.TXT)
         sprintf(fname, "SAVEPIN%d.TXT", slot);
@@ -2192,13 +3039,8 @@ void Automap_HandleInput(void)
 void Automap_RestoreHUD(void)
 {
         byte *temp = vbuf;
-        int i;
-        AM_ResetPlaneCache();
-        for (i = 0; i < 3; i++)
-        {
-                vbuf = (byte *)(0xa0000 + screenloc[i]);
-                VL_Bar(249, 165, 61, 30, col_m1_recess);
-        }
+        vbuf = vram_backbuf;
+        VL_Bar(249, 165, 61, 30, col_m1_recess);
         vbuf = temp;
         DrawWeapon();
 }
@@ -2213,15 +3055,13 @@ void Automap_DrawHUD(void)
         int pang;
         long sin16, cos16;
         long step_fp = 24000L; // ~2.73 px/tile
-        byte plane;
 
         AM_EnsureColors();
         AM_ResetPlaneCache();
 
         if (!am_recess_ready)
         {
-                VGAREADMAP((byte)(hud_x & 3));
-                col_m1_recess = vbuf[hud_y * 80 + (hud_x >> 2)];
+                col_m1_recess = vbuf[hud_y * 320 + hud_x];
                 am_recess_ready = true;
         }
 
@@ -2243,31 +3083,25 @@ void Automap_DrawHUD(void)
         sin16 = sintable[pang];
         cos16 = costable[pang];
 
-        for (plane = 0; plane < 4; plane++)
         {
-                VGAMAPMASK((byte)(1 << plane));
+                long sin_dx_step = FixedMul(step_fp, sin16);
+                long cos_dx_step = FixedMul(step_fp, cos16);
+                long row_wx0 = player->x - FixedMul((long)(iy0 - cy) * step_fp, cos16) + FixedMul((long)(ix0 - cx) * step_fp, sin16);
+                long row_wy0 = player->y + FixedMul((long)(iy0 - cy) * step_fp, sin16) + FixedMul((long)(ix0 - cx) * step_fp, cos16);
+                long step_ry_wx = -FixedMul(step_fp, cos16);
+                long step_ry_wy = FixedMul(step_fp, sin16);
+
                 for (py = iy0; py < iy1; py++)
                 {
-                        long dy = (long)(py - cy);
-                        long row_wx = player->x - FixedMul(dy * step_fp, cos16);
-                        long row_wy = player->y + FixedMul(dy * step_fp, sin16);
-                        byte *dst = vbuf + py * 80;
+                        long wx = row_wx0;
+                        long wy = row_wy0;
+                        byte *dst = vbuf + py * 320 + ix0;
 
-                        for (px = ix0; px < ix1; px++)
+                        for (px = ix0; px < ix1; px++, dst++, wx += sin_dx_step, wy += cos_dx_step)
                         {
-                                long dx, wx, wy;
-                                int tx, ty;
+                                int tx = (int)(wx >> TILESHIFT);
+                                int ty = (int)(wy >> TILESHIFT);
                                 byte col;
-
-                                if ((px & 3) != plane)
-                                        continue;
-
-                                dx = (long)(px - cx);
-                                wx = row_wx + FixedMul(dx * step_fp, sin16);
-                                wy = row_wy + FixedMul(dx * step_fp, cos16);
-
-                                tx = (int)(wx >> TILESHIFT);
-                                ty = (int)(wy >> TILESHIFT);
 
                                 if (tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight || !explored[tx][ty])
                                 {
@@ -2295,9 +3129,9 @@ void Automap_DrawHUD(void)
                                                         if (rx_d >= 24L && rx_d <= 39L)
                                                                 col = dcol;
                                                         else if (rx_d < 24L)
-                                                                col = (tx > 0 && explored[tx - 1][ty]) ? col_m1_floor : col_m1_bg;
+                                                                col = (tx > 0 && (explored[tx - 1][ty] & EXP_FLOOR)) ? col_m1_floor : col_m1_bg;
                                                         else
-                                                                col = (tx + 1 < mapwidth && explored[tx + 1][ty]) ? col_m1_floor : col_m1_bg;
+                                                                col = (tx + 1 < mapwidth && (explored[tx + 1][ty] & EXP_FLOOR)) ? col_m1_floor : col_m1_bg;
                                                 }
                                                 else
                                                 {
@@ -2305,9 +3139,9 @@ void Automap_DrawHUD(void)
                                                         if (ry_d >= 24L && ry_d <= 39L)
                                                                 col = dcol;
                                                         else if (ry_d < 24L)
-                                                                col = (ty > 0 && explored[tx][ty - 1]) ? col_m1_floor : col_m1_bg;
+                                                                col = (ty > 0 && (explored[tx][ty - 1] & EXP_FLOOR)) ? col_m1_floor : col_m1_bg;
                                                         else
-                                                                col = (ty + 1 < mapheight && explored[tx][ty + 1]) ? col_m1_floor : col_m1_bg;
+                                                                col = (ty + 1 < mapheight && (explored[tx][ty + 1] & EXP_FLOOR)) ? col_m1_floor : col_m1_bg;
                                                 }
                                         }
                                         else
@@ -2321,13 +3155,19 @@ void Automap_DrawHUD(void)
                                 {
                                         col = col_m1_wall;
                                 }
+                                else if (tilemap[tx][ty] == 0 && !(explored[tx][ty] & EXP_FLOOR))
+                                {
+                                        col = col_m1_bg;
+                                }
                                 else
                                 {
                                         col = col_m1_floor;
                                 }
 
-                                dst[px >> 2] = col;
+                                *dst = col;
                         }
+                        row_wx0 += step_ry_wx;
+                        row_wy0 += step_ry_wy;
                 }
         }
 

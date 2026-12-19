@@ -737,7 +737,7 @@ void CheckKeys (void)
                 ClearMemory ();
                 CA_CacheGrChunk (STARTFONT+1);
                 ClearSplitVWB ();
-                VW_ScreenToScreen (vdisp,vbuf,80,160);
+                VW_ScreenToScreen (vdisp,vbuf,320,160);
 
                 Message(STR_CHEATER1"\n"
                                 STR_CHEATER2"\n\n"
@@ -772,7 +772,7 @@ void CheckKeys (void)
          ClearMemory ();
          CA_CacheGrChunk (STARTFONT+1);
          ClearSplitVWB ();
-         VW_ScreenToScreen (vdisp,vbuf,80,160);
+         VW_ScreenToScreen (vdisp,vbuf,320,160);
 
          Message("Debugging keys are\nnow available!");
          UNCACHEGRCHUNK(STARTFONT+1);
@@ -794,7 +794,7 @@ void CheckKeys (void)
          ClearMemory ();
          CA_CacheGrChunk (STARTFONT+1);
          ClearSplitVWB ();
-         VW_ScreenToScreen (vdisp,vbuf,80,160);
+         VW_ScreenToScreen (vdisp,vbuf,320,160);
 
          Message("Commander Keen is also\n"
                          "available from Apogee, but\n"
@@ -837,7 +837,7 @@ void CheckKeys (void)
                         char str[80];
                         CA_CacheGrChunk (STARTFONT+1);
                         ClearSplitVWB ();
-                        VW_ScreenToScreen (vdisp,vbuf,80,160);
+                        VW_ScreenToScreen (vdisp,vbuf,320,160);
                         for(int i=0;i<4;i++)
                         {
                                 sprintf(str+i*12,"%.2X %.2X %.2X %.2X\n",scanbuffer[(curscanoffs+i*4+1)&15],
@@ -864,7 +864,7 @@ void CheckKeys (void)
                         char str[80];
                         CA_CacheGrChunk(STARTFONT+1);
                         ClearSplitVWB();
-                        VW_ScreenToScreen(vdisp,vbuf,80,160);
+                        VW_ScreenToScreen(vdisp,vbuf,320,160);
                         sprintf(str,"lastsnd=%i\nlastwhich=%i\nlaststart=%i\nlastseg=%.8X",lastsoundstarted,lastdigiwhich,lastdigistart,lastdigisegstart);
                         Message(str);
                         UNCACHEGRCHUNK(STARTFONT+1);
@@ -880,7 +880,7 @@ void CheckKeys (void)
                         char str[80];
                         CA_CacheGrChunk(STARTFONT+1);
                         ClearSplitVWB();
-                        VW_ScreenToScreen(vdisp,vbuf,80,160);
+                        VW_ScreenToScreen(vdisp,vbuf,320,160);
                         sprintf(str,"DMABuffer=%.8X",(int)DMABuffer);
                         Message(str);
                         UNCACHEGRCHUNK(STARTFONT+1);
@@ -893,7 +893,7 @@ void CheckKeys (void)
 						 PushwallSteps = !PushwallSteps;
                    CA_CacheGrChunk(STARTFONT+1);
                    ClearSplitVWB();
-                   VW_ScreenToScreen(vdisp,vbuf,80,160);
+                   VW_ScreenToScreen(vdisp,vbuf,320,160);
                    Message(PushwallSteps ? "Pushwall stepping enabled (p)" : "Pushwall stepping disabled");
 						
                    UNCACHEGRCHUNK(STARTFONT+1);
@@ -920,7 +920,7 @@ void CheckKeys (void)
                 short oldepisode=gamestate.episode;     
                 ClearMemory ();
                 ClearSplitVWB ();
-                VW_ScreenToScreen (vdisp,vbuf,80,160);
+                VW_ScreenToScreen (vdisp,vbuf,320,160);
                 US_ControlPanel(scan);
 
                 DrawAllPlayBorderSides ();

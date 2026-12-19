@@ -3793,7 +3793,7 @@ void    A_StartDeathCam (objtype *ob)
 
         gamestate.victoryflag = true;
         VW_Bar (0,0,320,200-STATUSLINES,bordercol);
-        FizzleFade((long)vbuf-0xa0000,(long)vdisp-0xa0000,320,200-STATUSLINES,70,false);
+        FizzleFade(0,0,320,200-STATUSLINES,70,false);
 
         if (bordercol != VIEWCOLOR)
         {
@@ -3861,11 +3861,8 @@ void    A_StartDeathCam (objtype *ob)
 //
 
         temp = vbuf;
-        for (int i=0;i<3;i++)
-        {
-                vbuf = (byte *)(0xa0000+screenloc[i]);
-                DrawPlayBorder ();
-        }
+        vbuf = vram_backbuf;
+        DrawPlayBorder ();
         vbuf = temp;
 
         fizzlein = true;

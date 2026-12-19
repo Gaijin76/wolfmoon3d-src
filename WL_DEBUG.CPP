@@ -198,10 +198,7 @@ void PictureGrabber (void)
                 {                                               // 64000 bytes image data
                         for(x=0;x<320;x++)
                         {
-                                byte mask=x&3, pix;
-                                VGAREADMAP(mask);
-                                pix=vbuf[i*80+(x>>2)];
-                                buffer[x]=pix;
+                                buffer[x]=vbuf[i*320+x];
                         }
                         write(file,buffer,320);         // writes by line to make it 320 times faster
                 }
