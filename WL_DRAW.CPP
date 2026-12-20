@@ -7132,7 +7132,10 @@ static void RenderHangingWallSliceWithBotCap(long ex, long ey,
       int cap_y0 = (y_bot_f > col_ytop) ? y_bot_f : col_ytop;
       int cap_y1 = (y_bot_b - 1 < col_ybot) ? (y_bot_b - 1) : col_ybot;
       if(opt_floors && cap_y0 <= cap_y1)
+      {
          PushUncovCeilSpan(pixx, cap_y0, cap_y1, bot_z);
+         PushColSolidOcc(pixx, wh_entry, cap_y0, cap_y1 + 1);
+      }
       y_occ_top = y_bot_b;
    }
    else
@@ -7589,7 +7592,7 @@ static boolean BoxRayTestWH(int tx, int ty, double cx_off, double cy_off, double
       *out_exit_t = t_exit;
       return true;
    }
-   if(t_enter < t_min - 5e-5 && (t_min > 0.0 || t_enter < -0.005))
+   if(t_enter < t_min - 5e-5 && (t_min > 0.0 || t_enter < -0.02))
       return false;
    is_v = (t_xmin >= t_ymin);
    t_eff = (t_enter < t_min && t_min <= 0.0) ? 0.0 : t_enter;
@@ -8134,10 +8137,23 @@ static boolean QuarterShapeRayTest(int tx, int ty, long ent_x, long ent_y, doubl
       int vp = vertwall[aw], hp = horizwall[aw];
       int m = (mask < 6) ? mask : 0;
       double ent_t = 0.0;
+      boolean hit_p;
       *out_blend = 0;
-      return BoxRayTestWH(tx, ty, pcx[m], pcy[m], phx[m], phy[m], ent_x, ent_y, rdx, rdy, t_min,
-                          vp, hp, outx, outy, out_ex, out_ey, &ent_t, out_exit_t,
-                          out_texcol, out_vert, out_wpic, out_opic, out_inside);
+      hit_p = BoxRayTestWH(tx, ty, pcx[m], pcy[m], phx[m], phy[m], ent_x, ent_y, rdx, rdy, t_min,
+                           vp, hp, outx, outy, out_ex, out_ey, &ent_t, out_exit_t,
+                           out_texcol, out_vert, out_wpic, out_opic, out_inside);
+      if(hit_p && *out_inside && (labs(ent_x - viewx) > 2L || labs(ent_y - viewy) > 2L))
+      {
+         boolean end_v = (m == 0 || m == 2 || m == 4);
+         *out_inside = false;
+         *out_vert = end_v;
+         *out_wpic = end_v ? vp : hp;
+         *out_opic = end_v ? hp : vp;
+         *out_texcol = end_v ? (int)((*outy >> 10) & 63) : (int)((*outx >> 10) & 63);
+         if(end_v ? (rdx < 0.0) : (rdy > 0.0))
+            *out_texcol = 63 - *out_texcol;
+      }
+      return hit_p;
    }
 
    if(sp == CELL_CONCAVE32)
@@ -8954,6 +8970,42 @@ static void RenderPass2VaultQuads(void)
          d_arr = volta_d; z_arr = volta_z; zt_arr = volta_zt;
       }
 
+      {
+         long pad_lo, pad_hi;
+         byte dbit = (byte)(1 << r->dir);
+         boolean cont_lo = false, cont_hi = false;
+         if(r->dir < 2)
+         {
+            if(r->ty0 > 0)
+            {
+               int ay = (int)r->ty0 - 1;
+               if((vault_mask_cache[r->tx0][ay] & dbit) || tileheight[r->tx0][ay].special == CELL_QUARTERCOL)
+                  cont_lo = true;
+            }
+            if((int)r->ty0 + (int)r->len < mapheight)
+            {
+               int ay = (int)r->ty0 + (int)r->len;
+               if((vault_mask_cache[r->tx0][ay] & dbit) || tileheight[r->tx0][ay].special == CELL_QUARTERCOL)
+                  cont_hi = true;
+            }
+         }
+         else
+         {
+            if(r->tx0 > 0)
+            {
+               int ax = (int)r->tx0 - 1;
+               if((vault_mask_cache[ax][r->ty0] & dbit) || tileheight[ax][r->ty0].special == CELL_QUARTERCOL)
+                  cont_lo = true;
+            }
+            if((int)r->tx0 + (int)r->len < mapwidth)
+            {
+               int ax = (int)r->tx0 + (int)r->len;
+               if((vault_mask_cache[ax][r->ty0] & dbit) || tileheight[ax][r->ty0].special == CELL_QUARTERCOL)
+                  cont_hi = true;
+            }
+         }
+         pad_lo = m0 ? 256L : (cont_lo ? 1536L : 128L);
+         pad_hi = m1 ? 256L : (cont_hi ? 1536L : 128L);
       for(s = 0; s < n_strips; s++)
       {
          int d0 = d_arr[s], d1 = d_arr[s + 1];
@@ -8967,8 +9019,6 @@ static void RenderPass2VaultQuads(void)
          int k;
 
          {
-            long pad_lo = m0 ? 128L : 384L;
-            long pad_hi = m1 ? 128L : 384L;
             if(r->dir == 0)
             {
                long y0_lo = a0 + (long)(m0 * d0), y1_lo = a1 - (long)(m1 * d0);
@@ -9030,6 +9080,7 @@ static void RenderPass2VaultQuads(void)
             }
          }
          ProjectAndDrawVaultQuad(qv, (int)r->wpic, r->dark != 0, r->ceilz);
+      }
       }
    }
 }
@@ -9915,7 +9966,10 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
             {
                int cap_y1 = (y_back - 1 < col_ybot) ? (y_back - 1) : col_ybot;
                if(opt_floors && col_ytop <= cap_y1)
+               {
                   PushUncovCeilSpan(pixx, col_ytop, cap_y1, eff_bot);
+                  PushColSolidOcc(pixx, 32000, col_ytop, cap_y1 + 1);
+               }
                col_ytop = (y_back <= col_ybot + 1) ? y_back : (col_ybot + 1);
                if(col_ytop > (int)col_floor_cap[pixx])
                   col_floor_cap[pixx] = (short)col_ytop;
