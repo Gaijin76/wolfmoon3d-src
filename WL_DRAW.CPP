@@ -1297,6 +1297,125 @@ static byte *tf_cache_pages = NULL;
 static boolean panel_cache_valid = false;
 static boolean p2_spec_cache_valid = false;
 static boolean p2_vault_cache_valid = false;
+static boolean vis_area_adj_valid = false;
+static byte vis_area_adj[NUMAREAS][NUMAREAS];
+static byte vis_area[NUMAREAS];
+
+static void EnsureVisAreaAdj(void)
+{
+   int tx, ty;
+   if(vis_area_adj_valid)
+      return;
+   memset(vis_area_adj, 0, sizeof(vis_area_adj));
+   for(tx = 0; tx < mapwidth; tx++)
+   {
+      for(ty = 0; ty < mapheight; ty++)
+      {
+         word a0;
+         int idx0;
+         if(tilemap[tx][ty] != 0)
+            continue;
+         a0 = MAPSPOT(tx, ty, 0);
+         if(a0 < AREATILE || a0 >= AREATILE + NUMAREAS)
+         {
+            if(tx > 0 && tx + 1 < mapwidth && tilemap[tx - 1][ty] == 0 && tilemap[tx + 1][ty] == 0)
+            {
+               word al = MAPSPOT(tx - 1, ty, 0), ar = MAPSPOT(tx + 1, ty, 0);
+               if(al >= AREATILE && al < AREATILE + NUMAREAS && ar >= AREATILE && ar < AREATILE + NUMAREAS && al != ar)
+               {
+                  vis_area_adj[al - AREATILE][ar - AREATILE] = 1;
+                  vis_area_adj[ar - AREATILE][al - AREATILE] = 1;
+               }
+            }
+            if(ty > 0 && ty + 1 < mapheight && tilemap[tx][ty - 1] == 0 && tilemap[tx][ty + 1] == 0)
+            {
+               word au = MAPSPOT(tx, ty - 1, 0), ad = MAPSPOT(tx, ty + 1, 0);
+               if(au >= AREATILE && au < AREATILE + NUMAREAS && ad >= AREATILE && ad < AREATILE + NUMAREAS && au != ad)
+               {
+                  vis_area_adj[au - AREATILE][ad - AREATILE] = 1;
+                  vis_area_adj[ad - AREATILE][au - AREATILE] = 1;
+               }
+            }
+            continue;
+         }
+         idx0 = (int)(a0 - AREATILE);
+         if(tx + 1 < mapwidth && tilemap[tx + 1][ty] == 0)
+         {
+            word a1 = MAPSPOT(tx + 1, ty, 0);
+            if(a1 >= AREATILE && a1 < AREATILE + NUMAREAS)
+            {
+               int idx1 = (int)(a1 - AREATILE);
+               if(idx1 != idx0)
+               {
+                  vis_area_adj[idx0][idx1] = 1;
+                  vis_area_adj[idx1][idx0] = 1;
+               }
+            }
+         }
+         if(ty + 1 < mapheight && tilemap[tx][ty + 1] == 0)
+         {
+            word a1 = MAPSPOT(tx, ty + 1, 0);
+            if(a1 >= AREATILE && a1 < AREATILE + NUMAREAS)
+            {
+               int idx1 = (int)(a1 - AREATILE);
+               if(idx1 != idx0)
+               {
+                  vis_area_adj[idx0][idx1] = 1;
+                  vis_area_adj[idx1][idx0] = 1;
+               }
+            }
+         }
+      }
+   }
+   vis_area_adj_valid = true;
+}
+
+static void UpdateVisAreas(void)
+{
+   byte q[NUMAREAS];
+   int qh = 0, qt = 0, a, b;
+   EnsureVisAreaAdj();
+   for(a = 0; a < NUMAREAS; a++)
+   {
+      if(areabyplayer[a])
+      {
+         vis_area[a] = 1;
+         q[qt++] = (byte)a;
+      }
+      else
+         vis_area[a] = 0;
+   }
+   if((unsigned)focaltx < (unsigned)mapwidth && (unsigned)focalty < (unsigned)mapheight)
+   {
+      word af = MAPSPOT(focaltx, focalty, 0);
+      if(af >= AREATILE && af < AREATILE + NUMAREAS && !vis_area[af - AREATILE])
+      {
+         vis_area[af - AREATILE] = 1;
+         q[qt++] = (byte)(af - AREATILE);
+      }
+   }
+   if(player && (unsigned)player->tilex < (unsigned)mapwidth && (unsigned)player->tiley < (unsigned)mapheight)
+   {
+      word ap = MAPSPOT(player->tilex, player->tiley, 0);
+      if(ap >= AREATILE && ap < AREATILE + NUMAREAS && !vis_area[ap - AREATILE])
+      {
+         vis_area[ap - AREATILE] = 1;
+         q[qt++] = (byte)(ap - AREATILE);
+      }
+   }
+   while(qh < qt)
+   {
+      a = (int)q[qh++];
+      for(b = 0; b < NUMAREAS; b++)
+      {
+         if(!vis_area[b] && vis_area_adj[a][b])
+         {
+            vis_area[b] = 1;
+            q[qt++] = (byte)b;
+         }
+      }
+   }
+}
 
 void Draw_InvalidateLevelCache(void)
 {
@@ -1304,6 +1423,7 @@ void Draw_InvalidateLevelCache(void)
    panel_cache_valid = false;
    p2_spec_cache_valid = false;
    p2_vault_cache_valid = false;
+   vis_area_adj_valid = false;
 }
 
 #ifdef USE_ASM
@@ -4000,6 +4120,9 @@ typedef struct {
 
 static sr_probe_t *sr_cur_probe = NULL;
 static boolean sr_ray_dirty = false;
+static boolean col_prev_p2_vault = false;
+static int col_prev_p2_tx = 0, col_prev_p2_ty = 0;
+static short col_prev_p2_cz = 0;
 
 static byte p2_vault_tile[MAPSIZE][MAPSIZE];
 static void EnsurePass2VaultCatalog(void);
@@ -4024,6 +4147,9 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
    short *wpic_arr;
    int wpic_w, wpic_e, wpic_n, wpic_s;
    int wpic_nw, wpic_ne, wpic_sw, wpic_se;
+   boolean from_p2_vault;
+   int prev_p2_tx = col_prev_p2_tx, prev_p2_ty = col_prev_p2_ty;
+   short prev_p2_cz = col_prev_p2_cz;
    PROF_SCOPE(PROF_ROOM_VAULT);
 
    if(!opt_vault)
@@ -4036,7 +4162,15 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
       BuildWhLUT();
    EnsureVaultTileCache();
    if(p2_vault_tile[tx][ty])
+   {
+      col_prev_p2_vault = true;
+      col_prev_p2_tx = tx;
+      col_prev_p2_ty = ty;
+      col_prev_p2_cz = cur_ceilz;
       return;
+   }
+   from_p2_vault = col_prev_p2_vault;
+   col_prev_p2_vault = false;
 
    mask = vault_mask_cache[tx][ty];
    vflags = vault_flags_cache[tx][ty];
@@ -4313,7 +4447,31 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
       {
          if(z_v < cur_ceilz)
          {
-            int y_ceil0 = horiz_y - (int)(((long)(cur_ceilz - cur_viewz) * (long)wh) / 256L);
+            int z_cap = cur_ceilz;
+            int z_cap_tex = z_tex_top;
+            int y_ceil0;
+            if(from_p2_vault && prev_p2_cz == cur_ceilz)
+            {
+               int pux = (int)((x0 - ((long)prev_p2_tx << TILESHIFT)) >> 10);
+               int puy = (int)((y0 - ((long)prev_p2_ty << TILESHIFT)) >> 10);
+               byte pm = vault_mask_cache[prev_p2_tx][prev_p2_ty];
+               boolean p_lin = IsTileSlate(prev_p2_tx, prev_p2_ty);
+               int p_dc = p_lin ? 32 : 26;
+               int pd = 64;
+               if(pux < 0) pux = 0; else if(pux > 63) pux = 63;
+               if(puy < 0) puy = 0; else if(puy > 63) puy = 63;
+               if((pm & 0x01) && pux < pd) pd = pux;
+               if((pm & 0x02) && (63 - pux) < pd) pd = 63 - pux;
+               if((pm & 0x04) && puy < pd) pd = puy;
+               if((pm & 0x08) && (63 - puy) < pd) pd = 63 - puy;
+               if(pd < p_dc)
+               {
+                  int pz_off = VaultHeightOffset(pd, p_lin);
+                  z_cap = cur_ceilz - 32 + pz_off;
+                  z_cap_tex = p_lin ? z_cap : (cur_ceilz - 32 + (((pz_off + pd) * 31 + 29) / 58));
+               }
+            }
+            y_ceil0 = horiz_y - (int)(((long)(z_cap - cur_viewz) * (long)wh) / 256L);
             if(y_ceil0 > col_ytop)
             {
                col_ytop = (y_ceil0 <= col_ybot + 1) ? y_ceil0 : (col_ybot + 1);
@@ -4330,7 +4488,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
                   RoomVaultPoint64(tx, ty, rx_fp, ry_fp, &x64_v, &y64_v);
                   SetVaultBandLight(tx, ty, x64_v, y64_v, x64_v, y64_v, 0, fog_v);
                }
-               DrawVaultSpanEx(y_v, wpic, bpic, v_tex, v_tex, z_tex_top, z_tex, vault_dark, fog_v);
+               DrawVaultSpanEx(y_v, wpic, bpic, v_tex, v_tex, z_cap_tex, z_tex, vault_dark, fog_v);
                if(col_ytop > y0_b)
                {
                   if(y0_b < rv_occ_y0) rv_occ_y0 = y0_b;
@@ -6013,6 +6171,10 @@ static void DrawOpenTileArchVault(int tx, int ty, long x0, long y0, long x1, lon
    if(p2_vault_tile[tx][ty])
    {
       if(cv_active) FlushCorrVaultRun();
+      col_prev_p2_vault = true;
+      col_prev_p2_tx = tx;
+      col_prev_p2_ty = ty;
+      col_prev_p2_cz = cur_ceilz;
       return;
    }
    if(tilemap[tx][ty] == 0 && tileheight[tx][ty].special == CELL_NORMAL &&
@@ -6436,6 +6598,7 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
       exit_arch_to_flat || enter_flat_to_arch)
    {
       sr_ray_dirty = true;
+      col_prev_p2_vault = false;
       old_xint = xintercept;
       xintercept = bnd_x;
       wallh = CalcHeight();
@@ -6617,6 +6780,7 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
       exit_arch_to_flat || enter_flat_to_arch)
    {
       sr_ray_dirty = true;
+      col_prev_p2_vault = false;
       old_yint = yintercept;
       yintercept = bnd_y;
       wallh = CalcHeight();
@@ -7059,7 +7223,7 @@ static void RenderFloatBoxOccluderEx(int tx, int ty, long ox, long oy, long ex, 
    y_top_f = horiz_y - (int)(((long)(eff_top - cur_viewz) * (long)wh) / 256L);
    y_bot_f = horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh) / 256L);
    y_top_b = horiz_y - (int)(((long)(eff_top - cur_viewz) * (long)wh_exit) / 256L);
-   y_bot_b = horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh_exit) / 256L);
+   y_bot_b = horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh_exit + 128L) / 256L);
 
    if(!hide_rim)
    {
@@ -7303,16 +7467,23 @@ static int GetTileAABBSubBoxes(int tx, int ty, int base_vpic, int base_hpic, int
 static boolean BoxCoversUpwindSeam(double px, double py, boolean is_vert, double rdx, double rdy,
                                    double bx0, double bx1, double by0, double by1)
 {
+   double rlen = fabs(rdx) + fabs(rdy);
+   double eps, upx, upy;
+   if(rlen < 1e-6)
+      return false;
+   eps = 4.0 / rlen;
+   upx = px - eps * rdx;
+   upy = py - eps * rdy;
    if(is_vert)
    {
-      if(py < by0 - 0.5 || py > by1 + 0.5) return false;
-      if(rdx > 0.0) return (bx1 >= px - 1.5 && bx0 <= px - 1.0);
-      if(rdx < 0.0) return (bx0 <= px + 1.5 && bx1 >= px + 1.0);
+      if(upy < by0 || upy > by1) return false;
+      if(rdx > 0.0) return (bx1 >= px - 1.5 && bx0 <= upx);
+      if(rdx < 0.0) return (bx0 <= px + 1.5 && bx1 >= upx);
       return false;
    }
-   if(px < bx0 - 0.5 || px > bx1 + 0.5) return false;
-   if(rdy > 0.0) return (by1 >= py - 1.5 && by0 <= py - 1.0);
-   if(rdy < 0.0) return (by0 <= py + 1.5 && by1 >= py + 1.0);
+   if(upx < bx0 || upx > bx1) return false;
+   if(rdy > 0.0) return (by1 >= py - 1.5 && by0 <= upy);
+   if(rdy < 0.0) return (by0 <= py + 1.5 && by1 >= upy);
    return false;
 }
 
@@ -8415,8 +8586,11 @@ static void ProjectAndDrawVaultQuad(const vq_vert_t in_v[4], int wpic, boolean v
    int nout = 0, i, x, min_x = viewwidth, max_x = -1;
    double z_near = 4096.0;
    double hn256 = (double)heightnumerator * 256.0;
-   double d_scale = (double)scale;
-   double d_cx = (double)centerx;
+   double d_hv = (double)(viewwidth >> 1);
+   double d_cx = d_hv;
+   double d_scale = (d_hv > 1.0)
+                    ? ((d_hv * (double)(focallength + MINDIST) / 32768.0) * (d_hv - 0.5) / (d_hv - 1.0))
+                    : (double)scale;
    double d_hy = (double)horiz_y;
    double d_vz = (double)cur_viewz;
    byte *tex_base;
@@ -8706,7 +8880,7 @@ static void RenderPass2VaultQuads(void)
 
       if(r->area < NUMAREAS)
       {
-         if(!areabyplayer[r->area])
+         if(!vis_area[r->area])
             continue;
       }
       else if(!IsTileAreaConnected(r->tx0, r->ty0))
@@ -8863,6 +9037,7 @@ typedef struct {
 static p2_spec_cell_t p2_spec_list[MAX_P2_SPEC_CELLS];
 static int p2_spec_cnt = 0;
 static byte p2_skip_cell[MAPSIZE][MAPSIZE];
+static int p2_spec_cache_map = -1;
 static boolean p2_spec_cache_hc = false;
 static int p2_spec_cache_vault = -1;
 static boolean p2_spec_cache_edge = false;
@@ -8870,7 +9045,9 @@ static boolean p2_spec_cache_edge = false;
 static void EnsurePass2SpecCatalog(void)
 {
    int tx, ty;
+   int cur_map = gamestate.episode * 10 + mapon;
    if(p2_spec_cache_valid &&
+      p2_spec_cache_map == cur_map &&
       p2_spec_cache_hc == opt_high_ceil &&
       p2_spec_cache_vault == opt_vault &&
       p2_spec_cache_edge == opt_edge_control)
@@ -8933,6 +9110,7 @@ static void EnsurePass2SpecCatalog(void)
       }
    }
    p2_spec_cache_valid = true;
+   p2_spec_cache_map = cur_map;
    p2_spec_cache_hc = opt_high_ceil;
    p2_spec_cache_vault = opt_vault;
    p2_spec_cache_edge = opt_edge_control;
@@ -8970,7 +9148,7 @@ static void RenderPass2OpenSpecials(void)
          continue;
       if(it->area < NUMAREAS)
       {
-         if(!areabyplayer[it->area])
+         if(!vis_area[it->area])
             continue;
       }
       else if(!IsTileAreaConnected(it->tx, it->ty))
@@ -9456,6 +9634,13 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
                      {
                         DrawWallSlice(pixx, cur_floorz, eff_bot, wh_cyl,
                                       Pages + (cwp << 12) + ((ctc & 63) << 6), cyl_ytop, col_ybot);
+                        if((((long)(eff_bot - cur_viewz) * (long)wh_cyl) & 255L) >= 128L &&
+                           y_top_cyl > cyl_ytop && y_top_cyl <= col_ybot && y_top_cyl <= y_bot_cyl)
+                        {
+                           vbuf[(y_top_cyl - 1) * 320 + pixx] = vbuf[y_top_cyl * 320 + pixx];
+                           MarkColDrawnSpan(pixx, y_top_cyl - 1, y_top_cyl - 1);
+                           y_top_cyl--;
+                        }
                         if(y_top_cyl - 1 < col_ybot)
                         {
                            col_ybot = y_top_cyl - 1;
@@ -9559,6 +9744,13 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
                         {
                            DrawWallSlice(pixx, cur_floorz, eff_bot, wh_p,
                                          Pages + (best_wp << 12) + ((best_tc & 63) << 6), p_ytop, col_ybot);
+                           if((((long)(eff_bot - cur_viewz) * (long)wh_p) & 255L) >= 128L &&
+                              y_top_p > p_ytop && y_top_p <= col_ybot && y_top_p <= y_bot_p)
+                           {
+                              vbuf[(y_top_p - 1) * 320 + pixx] = vbuf[y_top_p * 320 + pixx];
+                              MarkColDrawnSpan(pixx, y_top_p - 1, y_top_p - 1);
+                              y_top_p--;
+                           }
                            if(y_top_p - 1 < col_ybot)
                            {
                               col_ybot = y_top_p - 1;
@@ -16706,29 +16898,29 @@ static boolean IsTileAreaConnected (int tx, int ty)
                 return false;
         atile = MAPSPOT(tx, ty, 0);
         if (atile >= AREATILE && atile < AREATILE + NUMAREAS)
-                return areabyplayer[atile - AREATILE] != 0;
+                return vis_area[atile - AREATILE] != 0;
         if (tx > 0)
         {
                 atile = MAPSPOT(tx - 1, ty, 0);
-                if (atile >= AREATILE && atile < AREATILE + NUMAREAS && areabyplayer[atile - AREATILE])
+                if (atile >= AREATILE && atile < AREATILE + NUMAREAS && vis_area[atile - AREATILE])
                         return true;
         }
         if (tx < mapwidth - 1)
         {
                 atile = MAPSPOT(tx + 1, ty, 0);
-                if (atile >= AREATILE && atile < AREATILE + NUMAREAS && areabyplayer[atile - AREATILE])
+                if (atile >= AREATILE && atile < AREATILE + NUMAREAS && vis_area[atile - AREATILE])
                         return true;
         }
         if (ty > 0)
         {
                 atile = MAPSPOT(tx, ty - 1, 0);
-                if (atile >= AREATILE && atile < AREATILE + NUMAREAS && areabyplayer[atile - AREATILE])
+                if (atile >= AREATILE && atile < AREATILE + NUMAREAS && vis_area[atile - AREATILE])
                         return true;
         }
         if (ty < mapheight - 1)
         {
                 atile = MAPSPOT(tx, ty + 1, 0);
-                if (atile >= AREATILE && atile < AREATILE + NUMAREAS && areabyplayer[atile - AREATILE])
+                if (atile >= AREATILE && atile < AREATILE + NUMAREAS && vis_area[atile - AREATILE])
                         return true;
         }
         return false;
@@ -17625,7 +17817,7 @@ void DrawScaleds (void)
 
                 if (sarea < NUMAREAS)
                 {
-                        if (!areabyplayer[sarea])
+                        if (!vis_area[sarea])
                                 continue;
                 }
                 else if (!IsTileAreaConnected(statptr->tilex, statptr->tiley))
@@ -17725,7 +17917,7 @@ void DrawScaleds (void)
                         continue;                                               // no shape
 
                 area_ok = (obj->areanumber < NUMAREAS)
-                        ? (areabyplayer[obj->areanumber] != 0)
+                        ? (vis_area[obj->areanumber] != 0)
                         : IsTileAreaConnected(obj->tilex, obj->tiley);
                 if (!area_ok)
                 {
@@ -18173,6 +18365,7 @@ static void TraceAndRenderColumn(int col_x, sr_probe_t *out_probe)
     if (out_probe)
         out_probe->mergeable = false;
     sr_ray_dirty = false;
+    col_prev_p2_vault = false;
 
     angl = (short)(midangle + pixelangle[pixx]);
     while (angl < 0) angl += FINEANGLES;
@@ -20024,6 +20217,7 @@ void AsmRefresh()
     if (frame_any_near_light || frame_any_near_wshadow)
         BuildRayAngleLUTs();
     EnsureVaultTileCache();
+    UpdateVisAreas();
 
     if (viewwidth <= SR_COARSE_DIVS + 2)
     {
