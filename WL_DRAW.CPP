@@ -5057,7 +5057,9 @@ static void DrawCustomStairsSegment(int tx, int ty, long x0, long y0, long x1, l
             {
                double ang = atan2(ayh, axh);
                if(ang < 0.0) ang = 0.0;
-               tex_col = (int)((ang / 1.57079632679) * 64.0) & 63;
+               tex_col = (int)((ang / 1.57079632679) * 64.0);
+               if(tex_col < 0) tex_col = 0;
+               else if(tex_col > 63) tex_col = 63;
                wallpic = PickArchTextureHoriz(tx, ty);
             }
             else
@@ -6376,6 +6378,35 @@ static int CalcHeightAtPoint(long ox, long oy)
    return (wh <= 0) ? 800 : wh;
 }
 
+static int PickPlatFilletTex(int tx, int ty, int prev_x, int prev_y, boolean is_vert)
+{
+   word wt = 0;
+   if((unsigned)prev_x < (unsigned)mapwidth && (unsigned)prev_y < (unsigned)mapheight &&
+      tileheight[prev_x][prev_y].special == CELL_STAIR_CURVE && tileheight[prev_x][prev_y].archtex > 0)
+   {
+      wt = PlainWallTile(tileheight[prev_x][prev_y].archtex);
+   }
+   if(wt == 0 && (unsigned)tx < (unsigned)mapwidth && (unsigned)ty < (unsigned)mapheight)
+   {
+      if(walltex_map[tx][ty] > 0)
+         wt = PlainWallTile(walltex_map[tx][ty]);
+      else if(tileheight[tx][ty].archtex > 0 && !IsOpenSpecShape(tileheight[tx][ty].special))
+         wt = PlainWallTile(tileheight[tx][ty].archtex);
+      else if(floor_tex_map[tx][ty] > 0)
+         wt = PlainWallTile(floor_tex_map[tx][ty]);
+      else if((MAPSPOT(tx, ty, 2) & 63) > 0)
+         wt = PlainWallTile(MAPSPOT(tx, ty, 2) & 63);
+   }
+   if(wt == 0 && (unsigned)prev_x < (unsigned)mapwidth && (unsigned)prev_y < (unsigned)mapheight &&
+      walltex_map[prev_x][prev_y] > 0)
+   {
+      wt = PlainWallTile(walltex_map[prev_x][prev_y]);
+   }
+   if(wt > 0 && wt < MAXWALLTILES)
+      return is_vert ? vertwall[wt] : horizwall[wt];
+   return is_vert ? PickArchTextureVert(tx, ty) : PickArchTextureHoriz(tx, ty);
+}
+
 static void ApplyFloorTransition(int nx, int ny, int prev_x, int prev_y, boolean is_vert,
                                  long raw_x, long raw_y, short next_floorz, int wallh)
 {
@@ -6509,14 +6540,14 @@ static void ApplyFloorTransition(int nx, int ny, int prev_x, int prev_y, boolean
             adj_wh = CalcHeightAtPoint(ox, oy);
             rx = ox - ((long)prev_x << TILESHIFT);
             ry = oy - ((long)prev_y << TILESHIFT);
-            if(fc == FILLET_NW && rx <= ry)       { wallpic = PickArchTextureVert(prev_x - 1, prev_y); other_pic = PickArchTextureHoriz(prev_x, prev_y - 1); texture = 0xfc0 - (int)(((oy + texdelta) >> 4) & 0xfc0); }
-            else if(fc == FILLET_NW)              { wallpic = PickArchTextureHoriz(prev_x, prev_y - 1); other_pic = PickArchTextureVert(prev_x - 1, prev_y); texture = (int)(((ox + texdelta) >> 4) & 0xfc0); }
-            else if(fc == FILLET_NE && (TILEGLOBAL - rx) <= ry) { wallpic = PickArchTextureVert(prev_x + 1, prev_y); other_pic = PickArchTextureHoriz(prev_x, prev_y - 1); texture = (int)(((oy + texdelta) >> 4) & 0xfc0); }
-            else if(fc == FILLET_NE)              { wallpic = PickArchTextureHoriz(prev_x, prev_y - 1); other_pic = PickArchTextureVert(prev_x + 1, prev_y); texture = (int)(((ox + texdelta) >> 4) & 0xfc0); }
-            else if(fc == FILLET_SW && rx <= (TILEGLOBAL - ry)) { wallpic = PickArchTextureVert(prev_x - 1, prev_y); other_pic = PickArchTextureHoriz(prev_x, prev_y + 1); texture = 0xfc0 - (int)(((oy + texdelta) >> 4) & 0xfc0); }
-            else if(fc == FILLET_SW)              { wallpic = PickArchTextureHoriz(prev_x, prev_y + 1); other_pic = PickArchTextureVert(prev_x - 1, prev_y); texture = 0xfc0 - (int)(((ox + texdelta) >> 4) & 0xfc0); }
-            else if((TILEGLOBAL - rx) <= (TILEGLOBAL - ry)) { wallpic = PickArchTextureVert(prev_x + 1, prev_y); other_pic = PickArchTextureHoriz(prev_x, prev_y + 1); texture = (int)(((oy + texdelta) >> 4) & 0xfc0); }
-            else                                  { wallpic = PickArchTextureHoriz(prev_x, prev_y + 1); other_pic = PickArchTextureVert(prev_x + 1, prev_y); texture = 0xfc0 - (int)(((ox + texdelta) >> 4) & 0xfc0); }
+            if(fc == FILLET_NW && rx <= ry)       { wallpic = PickPlatFilletTex(prev_x - 1, prev_y, prev_x, prev_y, true);  other_pic = PickPlatFilletTex(prev_x, prev_y - 1, prev_x, prev_y, false); texture = 0xfc0 - (int)(((oy + texdelta) >> 4) & 0xfc0); }
+            else if(fc == FILLET_NW)              { wallpic = PickPlatFilletTex(prev_x, prev_y - 1, prev_x, prev_y, false); other_pic = PickPlatFilletTex(prev_x - 1, prev_y, prev_x, prev_y, true);  texture = (int)(((ox + texdelta) >> 4) & 0xfc0); }
+            else if(fc == FILLET_NE && (TILEGLOBAL - rx) <= ry) { wallpic = PickPlatFilletTex(prev_x + 1, prev_y, prev_x, prev_y, true);  other_pic = PickPlatFilletTex(prev_x, prev_y - 1, prev_x, prev_y, false); texture = (int)(((oy + texdelta) >> 4) & 0xfc0); }
+            else if(fc == FILLET_NE)              { wallpic = PickPlatFilletTex(prev_x, prev_y - 1, prev_x, prev_y, false); other_pic = PickPlatFilletTex(prev_x + 1, prev_y, prev_x, prev_y, true);  texture = (int)(((ox + texdelta) >> 4) & 0xfc0); }
+            else if(fc == FILLET_SW && rx <= (TILEGLOBAL - ry)) { wallpic = PickPlatFilletTex(prev_x - 1, prev_y, prev_x, prev_y, true);  other_pic = PickPlatFilletTex(prev_x, prev_y + 1, prev_x, prev_y, false); texture = 0xfc0 - (int)(((oy + texdelta) >> 4) & 0xfc0); }
+            else if(fc == FILLET_SW)              { wallpic = PickPlatFilletTex(prev_x, prev_y + 1, prev_x, prev_y, false); other_pic = PickPlatFilletTex(prev_x - 1, prev_y, prev_x, prev_y, true);  texture = 0xfc0 - (int)(((ox + texdelta) >> 4) & 0xfc0); }
+            else if((TILEGLOBAL - rx) <= (TILEGLOBAL - ry)) { wallpic = PickPlatFilletTex(prev_x + 1, prev_y, prev_x, prev_y, true);  other_pic = PickPlatFilletTex(prev_x, prev_y + 1, prev_x, prev_y, false); texture = (int)(((oy + texdelta) >> 4) & 0xfc0); }
+            else                                  { wallpic = PickPlatFilletTex(prev_x, prev_y + 1, prev_x, prev_y, false); other_pic = PickPlatFilletTex(prev_x + 1, prev_y, prev_x, prev_y, true);  texture = 0xfc0 - (int)(((ox + texdelta) >> 4) & 0xfc0); }
 
             d = (frac < 0x8000L) ? frac : (0x10000L - frac);
             if(d < 0x257eL) d = 0x257eL;
@@ -7233,7 +7264,9 @@ static void RenderFloatBoxOccluderEx(int tx, int ty, long ox, long oy, long ex, 
    if(out_occ_wh) *out_occ_wh = ceil_occ_wh;
 
    y_top_f = horiz_y - (int)(((long)(eff_top - cur_viewz) * (long)wh) / 256L);
-   y_bot_f = horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh + 128L) / 256L);
+   y_bot_f = hide_rim
+      ? (horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh + 128L) / 256L))
+      : (horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh) / 256L));
    y_top_b = horiz_y - (int)(((long)(eff_top - cur_viewz) * (long)wh_exit) / 256L);
    y_bot_b = horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh_exit + 128L) / 256L);
 

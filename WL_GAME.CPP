@@ -4784,7 +4784,8 @@ short GetPointTileFloorZ (int tx, int ty, fixed wx, fixed wy)
                         if (found)
                                 return out_z;
                 }
-                return tileheight[tx][ty].floorz;
+                step = GetCurveStairStep(tilefillet[tx][ty], rx, ry, true);
+                return tileheight[tx][ty].floorz + (short)((step + 1) * 8);
         }
         return tileheight[tx][ty].floorz;
 }

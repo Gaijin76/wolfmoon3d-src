@@ -1341,7 +1341,43 @@ boolean TryMove (objtype *ob)
 						    (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
 						     sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
 						     sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE))
+						{
 							fz = GetPointTileFloorZ(x, y, cx, cy);
+							if (sp == CELL_STAIR_CURVE && plat_fillet[x][y] &&
+							    x == cur_tx && y == cur_ty)
+							{
+								int ci = 0, ck;
+								byte cf = tilefillet[x][y];
+								long tx0_c = (long)x << TILESHIFT, ty0_c = (long)y << TILESHIFT;
+								long rdx_c, rdy_c, r2_c;
+								for (ck = 0; ck < 4; ck++)
+									if (cf & (1 << ck)) { ci = ck; break; }
+								rdx_c = ((ci & 1) ? (65536L - (cx - tx0_c)) : (cx - tx0_c)) >> 4;
+								rdy_c = ((ci & 2) ? (65536L - (cy - ty0_c)) : (cy - ty0_c)) >> 4;
+								r2_c = rdx_c * rdx_c + rdy_c * rdy_c;
+								/* Keep player body 1/8 tile inside curved pit wall when below rim */
+								if (r2_c > 12845056L)
+								{
+									boolean moving_in = false;
+									if (clip_has_ref && ob == player)
+									{
+										long ox_r = clip_ref_x - tx0_c, oy_r = clip_ref_y - ty0_c;
+										long rdx_o = ((ci & 1) ? (65536L - ox_r) : ox_r) >> 4;
+										long rdy_o = ((ci & 2) ? (65536L - oy_r) : oy_r) >> 4;
+										if (r2_c < rdx_o * rdx_o + rdy_o * rdy_o)
+											moving_in = true;
+									}
+									if (!moving_in)
+									{
+										long ox_out = tx0_c + ((ci & 1) ? 0L : 65535L);
+										long oy_out = ty0_c + ((ci & 2) ? 0L : 65535L);
+										short rim_z = GetPointTileFloorZ(x, y, ox_out, oy_out);
+										if (rim_z > fz)
+											fz = rim_z;
+									}
+								}
+							}
+						}
 						else if (opt_high_ceil && tilemap[x][y] != 0 && !(tilemap[x][y] & 0x80) &&
 						         !(tileheight[x][y].flags2 & TH2_HANGING) &&
 						         tileheight[x][y].sp_topz < tileheight[x][y].ceilz)
@@ -1384,7 +1420,7 @@ boolean TryMove (objtype *ob)
 									long old_d2 = DistSqToTileRect(clip_ref_x, clip_ref_y, x, y);
 									long new_d2 = DistSqToTileRect(ob->x, ob->y, x, y);
 									long pad = (long)(PLAYERSIZE >> 8);
-									if (old_d2 <= pad * pad * 2L && new_d2 >= old_d2)
+									if (old_d2 > 0L && old_d2 <= pad * pad * 2L && new_d2 >= old_d2)
 										continue;
 								}
 								return false;
@@ -1489,16 +1525,29 @@ static short CalcGroundZ (const objtype *ob)
                         if (tilemap[tx][ty] == 0 || (tilemap[tx][ty] & 0x80))
                         {
                                 short fz, max_g_up;
+                                max_g_up = (sp == CELL_STAIR_STEEP32 || sp == CELL_STAIR_8) ? 32 : MAX_STEP_UP;
                                 if (opt_high_ceil &&
                                     (sp == CELL_STAIR1_4 || sp == CELL_STAIR_STEEP32 ||
                                      sp == CELL_STAIR_8 || sp == CELL_STAIR_CURVE ||
                                      sp == CELL_STAIR_SQ_CURVE || sp == CELL_SLOPE))
                                 {
-                                        long cx = ob->x, cy = ob->y;
+                                        static const int sx_off[5] = { 0, -1, 1, -1, 1 };
+                                        static const int sy_off[5] = { 0, -1, -1, 1, 1 };
                                         long tx0 = (long)tx << TILESHIFT, ty0 = (long)ty << TILESHIFT;
-                                        if (cx < tx0) cx = tx0; else if (cx > tx0 + 0xffffL) cx = tx0 + 0xffffL;
-                                        if (cy < ty0) cy = ty0; else if (cy > ty0 + 0xffffL) cy = ty0 + 0xffffL;
-                                        fz = GetPointTileFloorZ(tx, ty, cx, cy);
+                                        long fhalf = PLAYERSIZE >> 1;
+                                        int si;
+                                        fz = -32000;
+                                        for (si = 0; si < 5; si++)
+                                        {
+                                                long sx = ob->x + (long)sx_off[si] * fhalf;
+                                                long sy = ob->y + (long)sy_off[si] * fhalf;
+                                                short sfz;
+                                                if (sx < tx0) sx = tx0; else if (sx > tx0 + 0xffffL) sx = tx0 + 0xffffL;
+                                                if (sy < ty0) sy = ty0; else if (sy > ty0 + 0xffffL) sy = ty0 + 0xffffL;
+                                                sfz = GetPointTileFloorZ(tx, ty, sx, sy);
+                                                if (sfz <= ob->z + max_g_up && sfz > fz)
+                                                        fz = sfz;
+                                        }
                                 }
                                 else
                                         fz = opt_high_ceil ? tileheight[tx][ty].floorz : 0;
@@ -1511,7 +1560,6 @@ static short CalcGroundZ (const objtype *ob)
                                     IsInsideQuarterFootprint(ob, tx, ty))
                                         fz = tileheight[tx][ty].sp_topz;
 
-                                max_g_up = (sp == CELL_STAIR_STEEP32 || sp == CELL_STAIR_8) ? 32 : MAX_STEP_UP;
                                 if (fz <= ob->z + max_g_up && fz > ground_z)
                                         ground_z = fz;
                         }
@@ -1526,7 +1574,7 @@ static short CalcGroundZ (const objtype *ob)
                 }
         }
         if (ground_z == -32000)
-                ground_z = opt_high_ceil ? tileheight[cur_tx][cur_ty].floorz : 0;
+                ground_z = opt_high_ceil ? ob->z : 0;
         return ground_z;
 }
 
