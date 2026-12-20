@@ -4123,6 +4123,7 @@ static boolean sr_ray_dirty = false;
 static boolean col_prev_p2_vault = false;
 static int col_prev_p2_tx = 0, col_prev_p2_ty = 0;
 static short col_prev_p2_cz = 0;
+static int col_ceil_enter_wh = 32000;
 
 static byte p2_vault_tile[MAPSIZE][MAPSIZE];
 static void EnsurePass2VaultCatalog(void);
@@ -6740,10 +6741,14 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
             {
                int top_end = (y_bound <= span_half_h) ? (y_bound - 1) : (span_half_h - 1);
                PushUncovCeilSpan(pixx, col_uncov_top, top_end, CurCeilPlaneZ());
+               if(next_ceilz > cur_ceilz && !cur_ceil_sky && top_end >= col_uncov_top)
+                  PushColSolidOcc(pixx, col_ceil_enter_wh, col_uncov_top, top_end + 1);
                col_uncov_top = y_bound;
             }
          }
       }
+      if(next_ceilz != cur_ceilz || cur_ceil_sky != next_sky)
+         col_ceil_enter_wh = wallh;
       cur_ceilz = next_ceilz;
       cur_ceil_sky = next_sky;
 
@@ -6922,10 +6927,14 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
             {
                int top_end = (y_bound <= span_half_h) ? (y_bound - 1) : (span_half_h - 1);
                PushUncovCeilSpan(pixx, col_uncov_top, top_end, CurCeilPlaneZ());
+               if(next_ceilz > cur_ceilz && !cur_ceil_sky && top_end >= col_uncov_top)
+                  PushColSolidOcc(pixx, col_ceil_enter_wh, col_uncov_top, top_end + 1);
                col_uncov_top = y_bound;
             }
          }
       }
+      if(next_ceilz != cur_ceilz || cur_ceil_sky != next_sky)
+         col_ceil_enter_wh = wallh;
       cur_ceilz = next_ceilz;
       cur_ceil_sky = next_sky;
 
@@ -7221,7 +7230,7 @@ static void RenderFloatBoxOccluderEx(int tx, int ty, long ox, long oy, long ex, 
    if(out_occ_wh) *out_occ_wh = ceil_occ_wh;
 
    y_top_f = horiz_y - (int)(((long)(eff_top - cur_viewz) * (long)wh) / 256L);
-   y_bot_f = horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh) / 256L);
+   y_bot_f = horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh + 128L) / 256L);
    y_top_b = horiz_y - (int)(((long)(eff_top - cur_viewz) * (long)wh_exit) / 256L);
    y_bot_b = horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh_exit + 128L) / 256L);
 
@@ -7570,20 +7579,18 @@ static boolean BoxRayTestWH(int tx, int ty, double cx_off, double cy_off, double
    if(t_exit <= t_min + 1e-5 || t_exit <= t_enter + 1e-5)
       return false;
    strictly_in = (sx > bx0 + 2.0 && sx < bx1 - 2.0 && sy > by0 + 2.0 && sy < by1 - 2.0);
-   if(t_enter < t_min - 5e-5 || (strictly_in && t_enter <= t_min + 5e-5))
+   if(t_min <= 0.0 && strictly_in && t_enter <= 5e-5)
    {
-      if(t_min <= 0.0 && strictly_in)
-      {
-         *out_inside = true;
-         *outx = ent_x; *outy = ent_y;
-         *out_ex = (long)(sx + t_exit * rdx);
-         *out_ey = (long)(sy + t_exit * rdy);
-         *out_enter_t = t_enter;
-         *out_exit_t = t_exit;
-         return true;
-      }
-      return false;
+      *out_inside = true;
+      *outx = ent_x; *outy = ent_y;
+      *out_ex = (long)(sx + t_exit * rdx);
+      *out_ey = (long)(sy + t_exit * rdy);
+      *out_enter_t = t_enter;
+      *out_exit_t = t_exit;
+      return true;
    }
+   if(t_enter < t_min - 5e-5 && (t_min > 0.0 || t_enter < -0.005))
+      return false;
    is_v = (t_xmin >= t_ymin);
    t_eff = (t_enter < t_min && t_min <= 0.0) ? 0.0 : t_enter;
    *outx = is_v ? (long)((rdx > 0.0) ? bx0 : bx1) : (long)(sx + t_eff * rdx);
@@ -8121,8 +8128,8 @@ static boolean QuarterShapeRayTest(int tx, int ty, long ent_x, long ent_y, doubl
    {
       static const double pcx[6] = { 32768.0, 63488.0, 32768.0,  2048.0, 32768.0, 32768.0 };
       static const double pcy[6] = {  2048.0, 32768.0, 63488.0, 32768.0, 32768.0, 32768.0 };
-      static const double phx[6] = { 32768.0,  2048.0, 32768.0,  2048.0, 32768.0,  2048.0 };
-      static const double phy[6] = {  2048.0, 32768.0,  2048.0, 32768.0,  2048.0, 32768.0 };
+      static const double phx[6] = { 32784.0,  2048.0, 32784.0,  2048.0, 32784.0,  2048.0 };
+      static const double phy[6] = {  2048.0, 32784.0,  2048.0, 32784.0,  2048.0, 32784.0 };
       int aw = tileheight[tx][ty].archtex ? PlainWallTile(tileheight[tx][ty].archtex) : 1;
       int vp = vertwall[aw], hp = horizwall[aw];
       int m = (mask < 6) ? mask : 0;
@@ -8959,45 +8966,49 @@ static void RenderPass2VaultQuads(void)
          vq_vert_t qv[4];
          int k;
 
-         if(r->dir == 0)
          {
-            long y0_lo = a0 + (long)(m0 * d0), y1_lo = a1 - (long)(m1 * d0);
-            long y0_hi = a0 + (long)(m0 * d1), y1_hi = a1 - (long)(m1 * d1);
-            if(y1_lo <= y0_lo && y1_hi <= y0_hi) continue;
-            p0_x = wx + ((long)d0 << 10); p0_y = y0_lo << 10; v0 = 63.998 - (double)y0_lo;
-            p1_x = wx + ((long)d0 << 10); p1_y = y1_lo << 10; v1 = 63.998 - (double)y1_lo;
-            p2_x = wx + ((long)d1 << 10); p2_y = y1_hi << 10; v2 = 63.998 - (double)y1_hi;
-            p3_x = wx + ((long)d1 << 10); p3_y = y0_hi << 10; v3 = 63.998 - (double)y0_hi;
-         }
-         else if(r->dir == 1)
-         {
-            long y0_lo = a0 + (long)(m0 * d0), y1_lo = a1 - (long)(m1 * d0);
-            long y0_hi = a0 + (long)(m0 * d1), y1_hi = a1 - (long)(m1 * d1);
-            if(y1_lo <= y0_lo && y1_hi <= y0_hi) continue;
-            p0_x = wx - ((long)d0 << 10); p0_y = y0_lo << 10; v0 = (double)y0_lo;
-            p1_x = wx - ((long)d0 << 10); p1_y = y1_lo << 10; v1 = (double)y1_lo;
-            p2_x = wx - ((long)d1 << 10); p2_y = y1_hi << 10; v2 = (double)y1_hi;
-            p3_x = wx - ((long)d1 << 10); p3_y = y0_hi << 10; v3 = (double)y0_hi;
-         }
-         else if(r->dir == 2)
-         {
-            long x0_lo = a0 + (long)(m0 * d0), x1_lo = a1 - (long)(m1 * d0);
-            long x0_hi = a0 + (long)(m0 * d1), x1_hi = a1 - (long)(m1 * d1);
-            if(x1_lo <= x0_lo && x1_hi <= x0_hi) continue;
-            p0_x = x0_lo << 10; p0_y = wy + ((long)d0 << 10); v0 = (double)x0_lo;
-            p1_x = x1_lo << 10; p1_y = wy + ((long)d0 << 10); v1 = (double)x1_lo;
-            p2_x = x1_hi << 10; p2_y = wy + ((long)d1 << 10); v2 = (double)x1_hi;
-            p3_x = x0_hi << 10; p3_y = wy + ((long)d1 << 10); v3 = (double)x0_hi;
-         }
-         else
-         {
-            long x0_lo = a0 + (long)(m0 * d0), x1_lo = a1 - (long)(m1 * d0);
-            long x0_hi = a0 + (long)(m0 * d1), x1_hi = a1 - (long)(m1 * d1);
-            if(x1_lo <= x0_lo && x1_hi <= x0_hi) continue;
-            p0_x = x0_lo << 10; p0_y = wy - ((long)d0 << 10); v0 = 63.998 - (double)x0_lo;
-            p1_x = x1_lo << 10; p1_y = wy - ((long)d0 << 10); v1 = 63.998 - (double)x1_lo;
-            p2_x = x1_hi << 10; p2_y = wy - ((long)d1 << 10); v2 = 63.998 - (double)x1_hi;
-            p3_x = x0_hi << 10; p3_y = wy - ((long)d1 << 10); v3 = 63.998 - (double)x0_hi;
+            long pad_lo = m0 ? 128L : 384L;
+            long pad_hi = m1 ? 128L : 384L;
+            if(r->dir == 0)
+            {
+               long y0_lo = a0 + (long)(m0 * d0), y1_lo = a1 - (long)(m1 * d0);
+               long y0_hi = a0 + (long)(m0 * d1), y1_hi = a1 - (long)(m1 * d1);
+               if(y1_lo <= y0_lo && y1_hi <= y0_hi) continue;
+               p0_x = wx + ((long)d0 << 10); p0_y = (y0_lo << 10) - pad_lo; v0 = 63.998 - ((double)p0_y * (1.0 / 1024.0));
+               p1_x = wx + ((long)d0 << 10); p1_y = (y1_lo << 10) + pad_hi; v1 = 63.998 - ((double)p1_y * (1.0 / 1024.0));
+               p2_x = wx + ((long)d1 << 10); p2_y = (y1_hi << 10) + pad_hi; v2 = 63.998 - ((double)p2_y * (1.0 / 1024.0));
+               p3_x = wx + ((long)d1 << 10); p3_y = (y0_hi << 10) - pad_lo; v3 = 63.998 - ((double)p3_y * (1.0 / 1024.0));
+            }
+            else if(r->dir == 1)
+            {
+               long y0_lo = a0 + (long)(m0 * d0), y1_lo = a1 - (long)(m1 * d0);
+               long y0_hi = a0 + (long)(m0 * d1), y1_hi = a1 - (long)(m1 * d1);
+               if(y1_lo <= y0_lo && y1_hi <= y0_hi) continue;
+               p0_x = wx - ((long)d0 << 10); p0_y = (y0_lo << 10) - pad_lo; v0 = (double)p0_y * (1.0 / 1024.0);
+               p1_x = wx - ((long)d0 << 10); p1_y = (y1_lo << 10) + pad_hi; v1 = (double)p1_y * (1.0 / 1024.0);
+               p2_x = wx - ((long)d1 << 10); p2_y = (y1_hi << 10) + pad_hi; v2 = (double)p2_y * (1.0 / 1024.0);
+               p3_x = wx - ((long)d1 << 10); p3_y = (y0_hi << 10) - pad_lo; v3 = (double)p3_y * (1.0 / 1024.0);
+            }
+            else if(r->dir == 2)
+            {
+               long x0_lo = a0 + (long)(m0 * d0), x1_lo = a1 - (long)(m1 * d0);
+               long x0_hi = a0 + (long)(m0 * d1), x1_hi = a1 - (long)(m1 * d1);
+               if(x1_lo <= x0_lo && x1_hi <= x0_hi) continue;
+               p0_x = (x0_lo << 10) - pad_lo; p0_y = wy + ((long)d0 << 10); v0 = (double)p0_x * (1.0 / 1024.0);
+               p1_x = (x1_lo << 10) + pad_hi; p1_y = wy + ((long)d0 << 10); v1 = (double)p1_x * (1.0 / 1024.0);
+               p2_x = (x1_hi << 10) + pad_hi; p2_y = wy + ((long)d1 << 10); v2 = (double)p2_x * (1.0 / 1024.0);
+               p3_x = (x0_hi << 10) - pad_lo; p3_y = wy + ((long)d1 << 10); v3 = (double)p3_x * (1.0 / 1024.0);
+            }
+            else
+            {
+               long x0_lo = a0 + (long)(m0 * d0), x1_lo = a1 - (long)(m1 * d0);
+               long x0_hi = a0 + (long)(m0 * d1), x1_hi = a1 - (long)(m1 * d1);
+               if(x1_lo <= x0_lo && x1_hi <= x0_hi) continue;
+               p0_x = (x0_lo << 10) - pad_lo; p0_y = wy - ((long)d0 << 10); v0 = 63.998 - ((double)p0_x * (1.0 / 1024.0));
+               p1_x = (x1_lo << 10) + pad_hi; p1_y = wy - ((long)d0 << 10); v1 = 63.998 - ((double)p1_x * (1.0 / 1024.0));
+               p2_x = (x1_hi << 10) + pad_hi; p2_y = wy - ((long)d1 << 10); v2 = 63.998 - ((double)p2_x * (1.0 / 1024.0));
+               p3_x = (x0_hi << 10) - pad_lo; p3_y = wy - ((long)d1 << 10); v3 = 63.998 - ((double)p3_x * (1.0 / 1024.0));
+            }
          }
 
          {
@@ -9226,6 +9237,11 @@ static void RenderPass2OpenSpecials(void)
    save_y = yintercept;
    save_fz = cur_floorz;
    save_cz = cur_ceilz;
+   col_br_cnt = 0;
+   col_shade_level = -1;
+   col_z_tex_shift = 0;
+   col_z_tex_double = false;
+   col_mirror_top = false;
 
    for(i = 0; i < n_vis; i++)
    {
@@ -18366,6 +18382,7 @@ static void TraceAndRenderColumn(int col_x, sr_probe_t *out_probe)
         out_probe->mergeable = false;
     sr_ray_dirty = false;
     col_prev_p2_vault = false;
+    col_ceil_enter_wh = 32000;
 
     angl = (short)(midangle + pixelangle[pixx]);
     while (angl < 0) angl += FINEANGLES;
@@ -20224,6 +20241,7 @@ void AsmRefresh()
         for (i = 0; i < viewwidth; i++)
             TraceAndRenderColumn(i, NULL);
         sr_cur_probe = NULL;
+        col_br_cnt = 0;
         return;
     }
 
@@ -20255,6 +20273,7 @@ void AsmRefresh()
         }
     }
     sr_cur_probe = NULL;
+    col_br_cnt = 0;
 }
 
 /*
@@ -20654,7 +20673,7 @@ void WallRefresh (void)
         viewcos = costable[viewangle];
         viewx = cx;
         viewy = cy;
-        for (k = 8; k >= 0; k--)
+        for (k = 1; k <= 8; k++)
         {
                 long fd = (focallength * (long)k) >> 3;
                 long txp = cx - FixedMul(fd, viewcos);
@@ -20765,6 +20784,20 @@ void WallRefresh (void)
                                         if (rx >= 24576L - 2048 && rx <= 40960L + 2048 && ry >= 24576L - 2048 && ry <= 40960L + 2048)
                                                 ok = false;
                                 }
+                                else if (qsp == CELL_PANEL)
+                                {
+                                        if (!(tileheight[ftx][fty].flags2 & TH2_PANEL_PASS))
+                                        {
+                                                static const long pcx[6] = { 32768L, 63488L, 32768L,  2048L, 32768L, 32768L };
+                                                static const long pcy[6] = {  2048L, 32768L, 63488L, 32768L, 32768L, 32768L };
+                                                static const long phx[6] = { 32768L,  2048L, 32768L,  2048L, 32768L,  2048L };
+                                                static const long phy[6] = {  2048L, 32768L,  2048L, 32768L,  2048L, 32768L };
+                                                int pm = (qm < 6) ? (int)qm : 0;
+                                                if (rx >= pcx[pm] - phx[pm] - 2048L && rx <= pcx[pm] + phx[pm] + 2048L &&
+                                                    ry >= pcy[pm] - phy[pm] - 2048L && ry <= pcy[pm] + phy[pm] + 2048L)
+                                                        ok = false;
+                                        }
+                                }
                                 else if (qsp != CELL_PANEL)
                                 {
                                         int qc;
@@ -20799,12 +20832,10 @@ void WallRefresh (void)
                                 }
                         }
                 }
-                if (ok)
-                {
-                        viewx = txp;
-                        viewy = typ;
+                if (!ok)
                         break;
-                }
+                viewx = txp;
+                viewy = typ;
         }
 
         focaltx = (short)(viewx>>TILESHIFT);
