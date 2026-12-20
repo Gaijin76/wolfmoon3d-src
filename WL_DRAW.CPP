@@ -710,7 +710,7 @@ static short col_ceil_cap[MAXVIEWWIDTH];
 static short col_floor_cap[MAXVIEWWIDTH];
 static portalclip_t col_clip[MAXVIEWWIDTH][MAX_PORTAL_CLIPS];
 static byte  col_clip_cnt[MAXVIEWWIDTH];
-#define MAX_COL_SOCC 8
+#define MAX_COL_SOCC 16
 static portalclip_t col_socc[MAXVIEWWIDTH][MAX_COL_SOCC];
 static byte  col_socc_cnt[MAXVIEWWIDTH];
 static int   col_topdoor_wh[MAXVIEWWIDTH];
@@ -4019,6 +4019,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
    int z_tex_top = cur_ceilz;
    long prev_dist = 0;
    boolean have_prev_y = false;
+   int rv_occ_y0 = viewheight, rv_occ_y1 = -1, rv_occ_wh = 32767;
 
    short *wpic_arr;
    int wpic_w, wpic_e, wpic_n, wpic_s;
@@ -4298,13 +4299,14 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
                d_min++;
          }
       }
-      int z_tex;
-      z_v = (d_min < d_ceil) ? (cur_ceilz - 32 + VaultHeightOffset(d_min, use_lin)) : cur_ceilz;
+      int z_tex, z_off_v;
+      z_off_v = (d_min < d_ceil) ? VaultHeightOffset(d_min, use_lin) : 32;
+      z_v = (d_min < d_ceil) ? (cur_ceilz - 32 + z_off_v) : cur_ceilz;
       if(use_lin)
          z_tex = z_v;
       else
          z_tex = (d_min <= 0) ? (cur_ceilz - 32)
-               : ((d_min >= d_ceil) ? z_tex_top : (cur_ceilz - 32 + ((d_min * 32 + 13) / 26)));
+               : ((d_min >= d_ceil) ? z_tex_top : (cur_ceilz - 32 + (((z_off_v + d_min) * 31 + 29) / 58)));
       y_v = horiz_y - (int)(((long)(z_v - cur_viewz) * (long)wh) / 256L);
 
       if(!have_prev_y)
@@ -4320,6 +4322,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
             }
             if(y_v > col_ytop)
             {
+               int y0_b = col_ytop;
                int fog_v = CalcFogShadeLevel(wh);
                if(need_band_fx)
                {
@@ -4328,6 +4331,12 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
                   SetVaultBandLight(tx, ty, x64_v, y64_v, x64_v, y64_v, 0, fog_v);
                }
                DrawVaultSpanEx(y_v, wpic, bpic, v_tex, v_tex, z_tex_top, z_tex, vault_dark, fog_v);
+               if(col_ytop > y0_b)
+               {
+                  if(y0_b < rv_occ_y0) rv_occ_y0 = y0_b;
+                  if(col_ytop - 1 > rv_occ_y1) rv_occ_y1 = col_ytop - 1;
+                  if(wh < rv_occ_wh) rv_occ_wh = wh;
+               }
             }
          }
          else if(y_v > col_ytop)
@@ -4372,6 +4381,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
             break;
          if(y_v > col_ytop)
          {
+            int y0_b = col_ytop;
             fog_v = CalcFogShadeLevel(wh);
             if(need_band_fx)
             {
@@ -4381,6 +4391,12 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
                SetVaultBandLight(tx, ty, x64_0, y64_0, x64_1, y64_1, 0, fog_v);
             }
             DrawVaultSpanEx(y_v, wpic, bpic, v_tex, v_tex, z_tex_top, z_tex, vault_dark, fog_v);
+            if(col_ytop > y0_b)
+            {
+               if(y0_b < rv_occ_y0) rv_occ_y0 = y0_b;
+               if(col_ytop - 1 > rv_occ_y1) rv_occ_y1 = col_ytop - 1;
+               if(wh < rv_occ_wh) rv_occ_wh = wh;
+            }
             if(col_ytop > col_ybot)
                break;
          }
@@ -4400,6 +4416,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
          y_32 = horiz_y - (int)(((long)(cur_ceilz - cur_viewz) * (long)wh_32) / 256L);
          if(y_32 > col_ytop)
          {
+            int y0_b = col_ytop;
             fog_v = CalcFogShadeLevel(wh_32);
             if(need_band_fx)
             {
@@ -4409,6 +4426,12 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
                SetVaultBandLight(tx, ty, x64_0, y64_0, x64_1, y64_1, 0, fog_v);
             }
             DrawVaultSpanEx(y_32, use_wpic, use_bpic, prev_v_tex, prev_v_tex, prev_z_tex, z_tex_top, vault_dark, fog_v);
+            if(col_ytop > y0_b)
+            {
+               if(y0_b < rv_occ_y0) rv_occ_y0 = y0_b;
+               if(col_ytop - 1 > rv_occ_y1) rv_occ_y1 = col_ytop - 1;
+               if(wh_32 < rv_occ_wh) rv_occ_wh = wh_32;
+            }
             if(col_ytop > col_ybot)
                break;
          }
@@ -4425,6 +4448,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
       {
          if(!(d_min == 0 && prev_d == 0) && y_v > col_ytop)
          {
+            int y0_b = col_ytop;
             int span_v0 = (wpic != prev_wpic || bpic != prev_bpic) ? v_tex : prev_v_tex;
             int fog_v = CalcFogShadeLevel(wh);
             if(need_band_fx)
@@ -4435,6 +4459,12 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
                SetVaultBandLight(tx, ty, x64_0, y64_0, x64_1, y64_1, 0, fog_v);
             }
             DrawVaultSpanEx(y_v, wpic, bpic, span_v0, v_tex, prev_z_tex, z_tex, vault_dark, fog_v);
+            if(col_ytop > y0_b)
+            {
+               if(y0_b < rv_occ_y0) rv_occ_y0 = y0_b;
+               if(col_ytop - 1 > rv_occ_y1) rv_occ_y1 = col_ytop - 1;
+               if(wh < rv_occ_wh) rv_occ_wh = wh;
+            }
             if(col_ytop > col_ybot)
                break;
          }
@@ -4462,6 +4492,8 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
       prev_ry_fp = ry_fp;
       prev_dist = dist;
    }
+   if(rv_occ_y0 <= rv_occ_y1 && rv_occ_wh < 32767)
+      PushColSolidOcc(pixx, rv_occ_wh, rv_occ_y0, rv_occ_y1 + 1);
 }
 #undef VAULT_FAST_DIAG
 
@@ -5699,6 +5731,7 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
          return;
       }
    }
+   sr_ray_dirty = true;
    slope_ceil = opt_high_ceil && ((tileheight[tx][ty].flags & TH_SLOPE_CEIL) != 0);
    exit_ceilz = slope_ceil ? GetPointTileCeilZ(tx, ty, x1, y1) : cur_ceilz;
    if(tileheight[tx][ty].special == CELL_STAIR1_4)
@@ -6987,7 +7020,7 @@ static void AddColBridgeOcc(int nb0, int nb1)
    }
 }
 
-static void EmitDeferredBridgeCeil(int cy0, int cy1, short eff_bot)
+static void EmitDeferredBridgeCeil(int cy0, int cy1, short eff_bot, int occ_wh)
 {
    if(!opt_floors || cur_viewz >= eff_bot || cy0 > cy1)
       return;
@@ -6999,6 +7032,7 @@ static void EmitDeferredBridgeCeil(int cy0, int cy1, short eff_bot)
    {
       PushUncovCeilSpan(pixx, cy0, cy1, eff_bot);
       AddColBridgeOcc(cy0, cy1);
+      PushColSolidOcc(pixx, occ_wh, cy0, cy1 + 1);
    }
 }
 
@@ -7006,18 +7040,21 @@ static void RenderFloatBoxOccluderEx(int tx, int ty, long ox, long oy, long ex, 
                                      int wpic, int opic, int tc, int bl,
                                      boolean inside, boolean hide_rim,
                                      short eff_bot, short eff_top, byte dbg_face,
-                                     boolean defer_bot_ceil, int *out_cy0, int *out_cy1)
+                                     boolean defer_bot_ceil, int *out_cy0, int *out_cy1, int *out_occ_wh)
 {
    long old_x = xintercept, old_y = yintercept;
-   int wh, wh_exit, y_top_f, y_bot_f, y_top_b, y_bot_b, b_y0, b_y1;
+   int wh, wh_exit, y_top_f, y_bot_f, y_top_b, y_bot_b, b_y0, b_y1, ceil_occ_wh;
    boolean at_cam = (inside && labs(ox - viewx) <= 2 && labs(oy - viewy) <= 2);
 
    if(out_cy0) *out_cy0 = 1;
    if(out_cy1) *out_cy1 = 0;
+   if(out_occ_wh) *out_occ_wh = 800;
 
    xintercept = ox; yintercept = oy; wh = CalcHeight(); if(wh <= 0) wh = 800;
    xintercept = ex; yintercept = ey; wh_exit = CalcHeight(); if(wh_exit <= 0) wh_exit = wh;
    xintercept = old_x; yintercept = old_y;
+   ceil_occ_wh = at_cam ? 32000 : wh;
+   if(out_occ_wh) *out_occ_wh = ceil_occ_wh;
 
    y_top_f = horiz_y - (int)(((long)(eff_top - cur_viewz) * (long)wh) / 256L);
    y_bot_f = horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh) / 256L);
@@ -7082,7 +7119,7 @@ static void RenderFloatBoxOccluderEx(int tx, int ty, long ox, long oy, long ex, 
             {
                PushUncovCeilSpan(pixx, cy0, cy1, eff_bot);
                AddColBridgeOcc(cy0, cy1);
-               PushColSolidOcc(pixx, wh_exit, cy0, cy1 + 1);
+               PushColSolidOcc(pixx, ceil_occ_wh, cy0, cy1 + 1);
             }
          }
       }
@@ -7096,7 +7133,7 @@ static void RenderFloatBoxOccluder(int tx, int ty, long ox, long oy, long ex, lo
 {
    RenderFloatBoxOccluderEx(tx, ty, ox, oy, ex, ey, wpic, opic, tc, bl,
                             inside, hide_rim, eff_bot, eff_top, dbg_face,
-                            false, NULL, NULL);
+                            false, NULL, NULL, NULL);
 }
 
 static void ApplyPillarTex(int wx, int wy, long ox, long oy, int *wallpic, int *other_pic, int *tex_col);
@@ -8613,8 +8650,8 @@ static void ProjectAndDrawVaultQuad(const vq_vert_t in_v[4], int wpic, boolean v
       {
          long z_step = (long)(((zt_bot - zt_top) / span_d) * 65536.0);
          long v_step = (long)(((v_bot - v_top) / span_d) * 65536.0);
-         long z_base_fp = (long)(zt_top * 65536.0) + 0x8000L;
-         long v_base_fp = (long)(v_top * 65536.0) + 0x8000L;
+         long z_base_fp = (long)(zt_top * 65536.0);
+         long v_base_fp = (long)(v_top * 65536.0);
          for(k = 0; k < scnt; k++)
          {
             int yy = seg_a[k], ye = seg_b[k];
@@ -8648,10 +8685,10 @@ static void RenderPass2VaultQuads(void)
 {
    static const int volta_d[5]  = {  0,  3,  8, 16, 26 };
    static const int volta_z[5]  = {  0, 13, 21, 28, 32 };
-   static const int volta_zt[5] = {  0,  4, 10, 20, 29 };
-   static const int slate_d[2]  = {  0, 32 };
-   static const int slate_z[2]  = {  0, 32 };
-   static const int slate_zt[2] = {  0, 29 };
+   static const int volta_zt[5] = {  0,  9, 16, 24, 31 };
+   static const int slate_d[3]  = {  0, 16, 32 };
+   static const int slate_z[3]  = {  0, 16, 32 };
+   static const int slate_zt[3] = {  0, 16, 31 };
    int i, s;
 
    if(automap_mode == 3 || p2_vault_run_cnt == 0 || !opt_vault)
@@ -8727,7 +8764,7 @@ static void RenderPass2VaultQuads(void)
 
       if(r->is_slate)
       {
-         n_strips = 1;
+         n_strips = 2;
          d_arr = slate_d; z_arr = slate_z; zt_arr = slate_zt;
       }
       else
@@ -8753,10 +8790,10 @@ static void RenderPass2VaultQuads(void)
             long y0_lo = a0 + (long)(m0 * d0), y1_lo = a1 - (long)(m1 * d0);
             long y0_hi = a0 + (long)(m0 * d1), y1_hi = a1 - (long)(m1 * d1);
             if(y1_lo <= y0_lo && y1_hi <= y0_hi) continue;
-            p0_x = wx + ((long)d0 << 10); p0_y = y0_lo << 10; v0 = (double)(63L - y0_lo);
-            p1_x = wx + ((long)d0 << 10); p1_y = y1_lo << 10; v1 = (double)(63L - y1_lo);
-            p2_x = wx + ((long)d1 << 10); p2_y = y1_hi << 10; v2 = (double)(63L - y1_hi);
-            p3_x = wx + ((long)d1 << 10); p3_y = y0_hi << 10; v3 = (double)(63L - y0_hi);
+            p0_x = wx + ((long)d0 << 10); p0_y = y0_lo << 10; v0 = 63.998 - (double)y0_lo;
+            p1_x = wx + ((long)d0 << 10); p1_y = y1_lo << 10; v1 = 63.998 - (double)y1_lo;
+            p2_x = wx + ((long)d1 << 10); p2_y = y1_hi << 10; v2 = 63.998 - (double)y1_hi;
+            p3_x = wx + ((long)d1 << 10); p3_y = y0_hi << 10; v3 = 63.998 - (double)y0_hi;
          }
          else if(r->dir == 1)
          {
@@ -8783,10 +8820,10 @@ static void RenderPass2VaultQuads(void)
             long x0_lo = a0 + (long)(m0 * d0), x1_lo = a1 - (long)(m1 * d0);
             long x0_hi = a0 + (long)(m0 * d1), x1_hi = a1 - (long)(m1 * d1);
             if(x1_lo <= x0_lo && x1_hi <= x0_hi) continue;
-            p0_x = x0_lo << 10; p0_y = wy - ((long)d0 << 10); v0 = (double)(63L - x0_lo);
-            p1_x = x1_lo << 10; p1_y = wy - ((long)d0 << 10); v1 = (double)(63L - x1_lo);
-            p2_x = x1_hi << 10; p2_y = wy - ((long)d1 << 10); v2 = (double)(63L - x1_hi);
-            p3_x = x0_hi << 10; p3_y = wy - ((long)d1 << 10); v3 = (double)(63L - x0_hi);
+            p0_x = x0_lo << 10; p0_y = wy - ((long)d0 << 10); v0 = 63.998 - (double)x0_lo;
+            p1_x = x1_lo << 10; p1_y = wy - ((long)d0 << 10); v1 = 63.998 - (double)x1_lo;
+            p2_x = x1_hi << 10; p2_y = wy - ((long)d1 << 10); v2 = 63.998 - (double)x1_hi;
+            p3_x = x0_hi << 10; p3_y = wy - ((long)d1 << 10); v3 = 63.998 - (double)x0_hi;
          }
 
          {
@@ -9202,6 +9239,7 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
    boolean is_offset32 = opt_high_ceil && !is_hanging && ((tileheight[tx][ty].flags2 & TH2_OFFSET32) != 0);
    boolean is_offset64 = is_offset32 && (sp != CELL_BRIDGE) && ((tileheight[tx][ty].flags2 & TH2_OFFSET64) != 0);
    short off_z = is_offset64 ? TILE_UNIT_HEIGHT : (is_offset32 ? (TILE_UNIT_HEIGHT / 2) : 0);
+   sr_ray_dirty = true;
    short sp_z = opt_high_ceil ? tileheight[tx][ty].sp_topz : TILE_UNIT_HEIGHT;
    short ceil_cap = ((tileheight[tx][ty].flags & TH_ARCH_CUTOUT) && opt_arc && opt_high_ceil)
                     ? (short)(cur_ceilz + (TILE_UNIT_HEIGHT / 2)) : cur_ceilz;
@@ -9322,7 +9360,7 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
       if(sp == CELL_BRIDGE)
       {
          int br_front_y1 = -1;
-         int def_cy0 = 1, def_cy1 = 0;
+         int def_cy0 = 1, def_cy1 = 0, def_occ_wh = 800;
          boolean has_def_ceil = false;
          word bposts = bridge_posts[tx][ty] & 0x1FF;
          boolean has_br_col = ((tileheight[tx][ty].flags2 & (TH2_BRIDGE_COL32 | TH2_BRIDGE_COL16 | TH2_BRIDGE_SQ32 | TH2_BRIDGE_SQ16)) != 0) || (bposts != 0);
@@ -9347,7 +9385,7 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
             {
                RenderFloatBoxOccluderEx(tx, ty, ox, oy, ex, ey, wpic, opic, tc, 0,
                                         inside, inside, eff_bot, eff_top, is_vert ? DBG_WALL_E : DBG_WALL_N,
-                                        true, &def_cy0, &def_cy1);
+                                        true, &def_cy0, &def_cy1, &def_occ_wh);
                has_def_ceil = (def_cy0 <= def_cy1);
             }
             else
@@ -9439,7 +9477,7 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
                   }
                   if(col_ytop > col_ybot)
                   {
-                     if(has_def_ceil) EmitDeferredBridgeCeil(def_cy0, def_cy1, eff_bot);
+                     if(has_def_ceil) EmitDeferredBridgeCeil(def_cy0, def_cy1, eff_bot, def_occ_wh);
                      xintercept = save_x; yintercept = save_y;
                      return true;
                   }
@@ -9540,7 +9578,7 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
                      }
                      if(col_ytop > col_ybot)
                      {
-                        if(has_def_ceil) EmitDeferredBridgeCeil(def_cy0, def_cy1, eff_bot);
+                        if(has_def_ceil) EmitDeferredBridgeCeil(def_cy0, def_cy1, eff_bot, def_occ_wh);
                         xintercept = save_x; yintercept = save_y;
                         return true;
                      }
@@ -9549,7 +9587,7 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
                }
             }
             if(has_def_ceil)
-               EmitDeferredBridgeCeil(def_cy0, def_cy1, eff_bot);
+               EmitDeferredBridgeCeil(def_cy0, def_cy1, eff_bot, def_occ_wh);
          }
          xintercept = save_x; yintercept = save_y;
          return false;
@@ -9688,7 +9726,12 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
       }
 
       if(t_min < 0.0)
-         DrawArchVault(rtx, rty, rx, ry, ox, oy);
+      {
+         if(is_vault_qcol)
+            DrawArchVault(tx, ty, ent_x, ent_y, ox, oy);
+         else
+            DrawArchVault(rtx, rty, rx, ry, ox, oy);
+      }
       xintercept = ox;
       yintercept = oy;
       wh = CalcHeight();
@@ -9724,12 +9767,22 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
       {
          if(eff_top > cur_floorz)
          {
+            int y_ceil_q = horiz_y - (int)(((long)(cur_ceilz - cur_viewz) * (long)wh) / 256L);
             int y_front = horiz_y - (int)(((long)(eff_top - cur_viewz) * (long)wh) / 256L);
+            if(y_ceil_q > col_ytop)
+            {
+               col_ytop = (y_ceil_q <= col_ybot + 1) ? y_ceil_q : (col_ybot + 1);
+               if(col_ytop > (int)col_floor_cap[pixx])
+                  col_floor_cap[pixx] = (short)col_ytop;
+            }
             if(col_ytop < y_front)
             {
+               int y_q0 = col_ytop;
                int fog_q = CalcFogShadeLevel(wh);
                SetVaultBandLight(tx, ty, ox >> 10, oy >> 10, ox >> 10, oy >> 10, 0, fog_q);
                DrawVaultSpan(y_front, wpic, tc, tc, cur_ceilz, eff_top, IsCellDark(tx, ty), fog_q);
+               if(col_ytop > y_q0)
+                  PushColSolidOcc(pixx, wh, y_q0, col_ytop);
             }
             wallheight[pixx] = wh;
             col_dark_room = IsCellDark(tx, ty);
@@ -11113,7 +11166,7 @@ void HitVertWall (void)
                     (tileheight[tx][ty].flags & TH_SLOPE_CEIL))
                         col_z_tex_shift = GetPointTileFloorZ(tx, ty, adj_xint, adj_yint);
                 SetColExactHit(adj_xint, adj_yint, (adj_xint > viewx) ? -2 : 2, 0);
-                if (sr_cur_probe != NULL && !sr_ray_dirty && !is_door_jamb && !is_niche_back &&
+                if (sr_cur_probe != NULL && !sr_ray_dirty && col_br_cnt == 0 && !is_door_jamb && !is_niche_back &&
                     col_blend_level == 0 && col_shade_level < 0 && col_z_tex_shift == 0 &&
                     col_ytop == 0 && col_ybot == viewheight - 1 &&
                     col_clip_cnt[pixx] == 0 && col_socc_cnt[pixx] == 0 &&
@@ -11371,7 +11424,7 @@ void HitHorizWall (void)
                     (tileheight[tx][ty].flags & TH_SLOPE_CEIL))
                         col_z_tex_shift = GetPointTileFloorZ(tx, ty, adj_xint, adj_yint);
                 SetColExactHit(adj_xint, adj_yint, 0, (adj_yint > viewy) ? -2 : 2);
-                if (sr_cur_probe != NULL && !sr_ray_dirty && !is_door_jamb && !is_niche_back &&
+                if (sr_cur_probe != NULL && !sr_ray_dirty && col_br_cnt == 0 && !is_door_jamb && !is_niche_back &&
                     col_blend_level == 0 && col_shade_level < 0 && col_z_tex_shift == 0 &&
                     col_ytop == 0 && col_ybot == viewheight - 1 &&
                     col_clip_cnt[pixx] == 0 && col_socc_cnt[pixx] == 0 &&
