@@ -714,16 +714,16 @@ word PlainWallTile (word wt)
         {
         case 3:  case 6:           return 1;
         case 4:                    return 2;
-        case 7:                    return 5;
-        case 9:  case 41:          return 8;
+        case 5:  case 7:  case 9:  case 41: return 8;
         case 10: case 11: case 23: return 12;
         case 14:                   return 15;
-        case 18: case 38:          return 17;
+        case 18: case 20: case 38: return 17;
+        case 21:                   return 13;
         case 25:                   return 19;
         case 24: case 26: case 28: return 27;
         case 30: case 31: case 32: return 29;
         case 36: case 40:          return 34;
-        case 37: case 39: case 43: return 35;
+        case 37: case 39: case 43: case 49: return 35;
         case 47:                   return 42;
         case 52:                   return 13;
         default:                   return (wt & 63);

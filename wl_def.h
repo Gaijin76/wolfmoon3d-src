@@ -1237,6 +1237,10 @@ extern  int             opt_notex;
 extern  boolean         opt_mouselook;
 extern  boolean         opt_thirdperson;
 extern  int             opt_vault;
+extern  int             opt_half_cols;
+extern  boolean         opt_pano;
+extern  boolean         dbg_half_cols;
+extern  boolean         dbg_pano_cols;
 #define EXP_FLOOR       0x01
 #define EXP_N           0x02
 #define EXP_E           0x04

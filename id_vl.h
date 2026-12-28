@@ -74,7 +74,7 @@ void Quit (char *error);
 #define SCREENSEG		0xa000
 
 #define SCREENWIDTH		320			// default screen width in bytes
-#define MAXSCANLINES	200			// size of ylookup table
+#define MAXSCANLINES	248			// size of ylookup table (supports 1.2x tall pano buffer)
 
 #define CHARWIDTH		8
 #define TILEWIDTH		16

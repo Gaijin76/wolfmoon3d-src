@@ -656,7 +656,29 @@ void CheckKeys (void)
                 boolean cur_tp_key = Keyboard[sc_V] && !Keyboard[sc_Tab];
                 boolean cur_am_key = Keyboard[sc_M] && !Keyboard[sc_Tab] && !Keyboard[sc_L] && !Keyboard[sc_I];
                 if (cur_notex_key && !prev_notex_key)
-                        opt_notex = (opt_notex + 1) % 3;
+                {
+                        if (dbg_pano_cols)
+                        {
+                                dbg_pano_cols = false;
+                                dbg_half_cols = false;
+                                opt_notex = 0;
+                        }
+                        else if (dbg_half_cols)
+                        {
+                                dbg_half_cols = false;
+                                dbg_pano_cols = true;
+                        }
+                        else if (opt_notex == 2)
+                        {
+                                opt_notex = 0;
+                                dbg_half_cols = true;
+                                dbg_pano_cols = false;
+                        }
+                        else
+                        {
+                                opt_notex++;
+                        }
+                }
                 if (cur_mlook_key && !prev_mlook_key)
                         opt_mouselook = (boolean)!opt_mouselook;
                 if (cur_tp_key && !prev_tp_key)
