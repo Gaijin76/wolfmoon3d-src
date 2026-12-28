@@ -56,7 +56,7 @@ CP_iteminfo
         SndItems={SM_X,SM_Y1,12,0,52},
         LSItems={LSM_X,LSM_Y,10,0,24},
         CtlItems={CTL_X,CTL_Y,6,-1,56},
-        GfxItems={CTL_X,CTL_Y-62,15,0,56},
+        GfxItems={CTL_X,CTL_Y-64,16,0,56},
         CusItems={8,CST_Y+13*2,9,-1,0},
         NewEitems={NE_X,NE_Y,11,0,88},
         NewItems={NM_X,NM_Y,4,2,24};
@@ -2083,19 +2083,20 @@ CP_itemtype GfxMenu[] =
         {1, "Lights",          0},
         {1, "SoftShd:Low",     0},
         {1, "Column Doubling", 0},
-        {1, "Pano Reuse",      0}
+        {1, "Pano Reuse",      0},
+        {1, "Cave:Off",        0}
 };
 
 void DrawGfxMenu(void)
 {
         int x, y;
-        int gy = CTL_Y - 62;
-        int step = 11;
+        int gy = CTL_Y - 64;
+        int step = 10;
 
         ClearMScreen();
         DrawStripes(10);
         VWB_DrawPic(112, 184, C_MOUSELBACKPIC);
-        DrawWindow(CTL_X - 8, gy - 5, CTL_W, 15 * step + 8, BKGDCOLOR);
+        DrawWindow(CTL_X - 8, gy - 5, CTL_W, 16 * step + 8, BKGDCOLOR);
 
         WindowX = 0;
         WindowW = 320;
@@ -2114,6 +2115,13 @@ void DrawGfxMenu(void)
                 strcpy(GfxMenu[12].string, "SoftShd:Low");
         else
                 strcpy(GfxMenu[12].string, "SoftShd:Off");
+
+        if (opt_cave_voxel >= 2)
+                strcpy(GfxMenu[15].string, "Cave:High");
+        else if (opt_cave_voxel == 1)
+                strcpy(GfxMenu[15].string, "Cave:Low");
+        else
+                strcpy(GfxMenu[15].string, "Cave:Off");
 
         DrawMenu(&GfxItems, &GfxMenu[0]);
 
@@ -2159,6 +2167,9 @@ void DrawGfxMenu(void)
 
         y = gy + 3 + step * 14;
         VWB_DrawPic(x, y, opt_pano ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + step * 15;
+        VWB_DrawPic(x, y, opt_cave_voxel ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
 
         DrawMenuGun(&GfxItems);
         VW_UpdateScreen();
@@ -2255,6 +2266,11 @@ int CP_Graphics(int)
                                 break;
                         case 14:
                                 opt_pano = (boolean)!opt_pano;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 15:
+                                opt_cave_voxel = (opt_cave_voxel + 1) % 3;
                                 DrawGfxMenu();
                                 ShootSnd();
                                 break;
@@ -3366,14 +3382,14 @@ int HandleMenu(CP_iteminfo *item_i,CP_itemtype *items,void (*routine)(int w))
         which=item_i->curpos;
         x=item_i->x&-8;
         basey=item_i->y-2;
-        y=basey+which*((item_i->amount>13)?11:13);
+        y=basey+which*((item_i->amount>15)?10:((item_i->amount>13)?11:13));
 
         VWB_DrawPic(x,y,C_CURSOR1PIC);
         SetTextColor(items+which,1);
         if (redrawitem)
         {
                 PrintX=item_i->x+item_i->indent;
-                PrintY=item_i->y+which*((item_i->amount>13)?11:13);
+                PrintY=item_i->y+which*((item_i->amount>15)?10:((item_i->amount>13)?11:13));
                 US_Print((items+which)->string);
         }
         //
@@ -3550,7 +3566,7 @@ int HandleMenu(CP_iteminfo *item_i,CP_itemtype *items,void (*routine)(int w))
         {
                 VWB_Bar(x-1,y,25,16,BKGDCOLOR);
                 PrintX=item_i->x+item_i->indent;
-                PrintY=item_i->y+which*((item_i->amount>13)?11:13);
+                PrintY=item_i->y+which*((item_i->amount>15)?10:((item_i->amount>13)?11:13));
                 US_Print((items+which)->string);
                 redrawitem=1;
         }
@@ -3596,7 +3612,7 @@ void EraseGun(CP_iteminfo *item_i,CP_itemtype *items,int x,int y,int which)
         SetTextColor(items+which,0);
 
         PrintX=item_i->x+item_i->indent;
-        PrintY=item_i->y+which*((item_i->amount>13)?11:13);
+        PrintY=item_i->y+which*((item_i->amount>15)?10:((item_i->amount>13)?11:13));
         US_Print((items+which)->string);
         VW_UpdateScreen();
 }
@@ -3621,12 +3637,12 @@ void DrawHalfStep(int x,int y)
 void DrawGun(CP_iteminfo *item_i,CP_itemtype *items,int x,int *y,int which,int basey,void (*routine)(int w))
 {
         VWB_Bar(x-1,*y,25,16,BKGDCOLOR);
-        *y=basey+which*((item_i->amount>13)?11:13);
+        *y=basey+which*((item_i->amount>15)?10:((item_i->amount>13)?11:13));
         VWB_DrawPic(x,*y,C_CURSOR1PIC);
         SetTextColor(items+which,1);
 
         PrintX=item_i->x+item_i->indent;
-        PrintY=item_i->y+which*((item_i->amount>13)?11:13);
+        PrintY=item_i->y+which*((item_i->amount>15)?10:((item_i->amount>13)?11:13));
         US_Print((items+which)->string);
 
         //
@@ -3675,7 +3691,7 @@ void DrawMenu(CP_iteminfo *item_i,CP_itemtype *items)
         {
                 SetTextColor(items+i,which==i);
 
-                PrintY=item_i->y+i*((item_i->amount>13)?11:13);
+                PrintY=item_i->y+i*((item_i->amount>15)?10:((item_i->amount>13)?11:13));
                 if ((items+i)->active)
                         US_Print((items+i)->string);
                 else
@@ -4091,7 +4107,7 @@ void DrawMenuGun(CP_iteminfo *iteminfo)
 
 
         x=iteminfo->x;
-        y=iteminfo->y+iteminfo->curpos*((iteminfo->amount>13)?11:13)-2;
+        y=iteminfo->y+iteminfo->curpos*((iteminfo->amount>15)?10:((iteminfo->amount>13)?11:13))-2;
         VWB_DrawPic(x,y,C_CURSOR1PIC);
 }
 
