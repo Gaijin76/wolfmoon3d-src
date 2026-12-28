@@ -1240,6 +1240,7 @@ extern  int             opt_vault;
 extern  int             opt_half_cols;
 extern  boolean         opt_pano;
 extern  int             opt_cave_voxel;
+extern  int             opt_cave_smooth;
 extern  boolean         dbg_half_cols;
 extern  boolean         dbg_pano_cols;
 #define EXP_FLOOR       0x01

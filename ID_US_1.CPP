@@ -42,7 +42,7 @@
 //	Internal variables
 #define	ConfigVersion	1
 
-static	char		*ParmStrings[] = {"TEDLEVEL","NOWAIT","NOFPU","SX","NOHALF","HALF","NOPANO","PANO","CAVE","CAVEHI","NOCAVE",0};
+static	char		*ParmStrings[] = {"TEDLEVEL","NOWAIT","NOFPU","SX","NOHALF","HALF","NOPANO","PANO","CAVE","CAVEHI","NOCAVE","CAVESM0","CAVESM1","CAVESM2",0};
 static	boolean		US_Started;
 		boolean		no_fpu = false;
 
@@ -133,6 +133,18 @@ US_Startup(void)
 
 		 case 10:
 		   opt_cave_voxel = 0;
+		   break;
+
+		 case 11:
+		   opt_cave_smooth = 0;
+		   break;
+
+		 case 12:
+		   opt_cave_smooth = 1;
+		   break;
+
+		 case 13:
+		   opt_cave_smooth = 2;
 		   break;
 		}
 	}

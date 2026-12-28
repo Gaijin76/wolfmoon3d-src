@@ -56,7 +56,7 @@ CP_iteminfo
         SndItems={SM_X,SM_Y1,12,0,52},
         LSItems={LSM_X,LSM_Y,10,0,24},
         CtlItems={CTL_X,CTL_Y,6,-1,56},
-        GfxItems={CTL_X,CTL_Y-64,16,0,56},
+        GfxItems={CTL_X,CTL_Y-64,17,0,56},
         CusItems={8,CST_Y+13*2,9,-1,0},
         NewEitems={NE_X,NE_Y,11,0,88},
         NewItems={NM_X,NM_Y,4,2,24};
@@ -2084,7 +2084,8 @@ CP_itemtype GfxMenu[] =
         {1, "SoftShd:Low",     0},
         {1, "Column Doubling", 0},
         {1, "Pano Reuse",      0},
-        {1, "Cave:Off",        0}
+        {1, "Cave:Off",        0},
+        {1, "CaveSm:Soft",     0}
 };
 
 void DrawGfxMenu(void)
@@ -2096,7 +2097,7 @@ void DrawGfxMenu(void)
         ClearMScreen();
         DrawStripes(10);
         VWB_DrawPic(112, 184, C_MOUSELBACKPIC);
-        DrawWindow(CTL_X - 8, gy - 5, CTL_W, 16 * step + 8, BKGDCOLOR);
+        DrawWindow(CTL_X - 8, gy - 5, CTL_W, 17 * step + 8, BKGDCOLOR);
 
         WindowX = 0;
         WindowW = 320;
@@ -2122,6 +2123,13 @@ void DrawGfxMenu(void)
                 strcpy(GfxMenu[15].string, "Cave:Low");
         else
                 strcpy(GfxMenu[15].string, "Cave:Off");
+
+        if (opt_cave_smooth >= 2)
+                strcpy(GfxMenu[16].string, "CaveSm:High");
+        else if (opt_cave_smooth == 1)
+                strcpy(GfxMenu[16].string, "CaveSm:Soft");
+        else
+                strcpy(GfxMenu[16].string, "CaveSm:Off");
 
         DrawMenu(&GfxItems, &GfxMenu[0]);
 
@@ -2170,6 +2178,9 @@ void DrawGfxMenu(void)
 
         y = gy + 3 + step * 15;
         VWB_DrawPic(x, y, opt_cave_voxel ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + step * 16;
+        VWB_DrawPic(x, y, opt_cave_smooth ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
 
         DrawMenuGun(&GfxItems);
         VW_UpdateScreen();
@@ -2271,6 +2282,11 @@ int CP_Graphics(int)
                                 break;
                         case 15:
                                 opt_cave_voxel = (opt_cave_voxel + 1) % 3;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 16:
+                                opt_cave_smooth = (opt_cave_smooth + 1) % 3;
                                 DrawGfxMenu();
                                 ShootSnd();
                                 break;
