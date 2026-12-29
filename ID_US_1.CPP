@@ -42,7 +42,7 @@
 //	Internal variables
 #define	ConfigVersion	1
 
-static	char		*ParmStrings[] = {"TEDLEVEL","NOWAIT","NOFPU","SX","NOHALF","HALF","NOPANO","PANO","CAVE","CAVEHI","NOCAVE","CAVESM0","CAVESM1","CAVESM2",0};
+static	char		*ParmStrings[] = {"TEDLEVEL","NOWAIT","NOFPU","SX","NOHALF","HALF","NOPANO","PANO","CAVE","CAVEHI","NOCAVE","CAVESM0","CAVESM1","CAVESM2","MODEX400","VESA400","VESA480","VIDDBL","CAVED0","CAVED1","CAVED2","CAVED3","CAVEHA","CAVEH1","CAVEH2","CAVEH4",0};
 static	boolean		US_Started;
 		boolean		no_fpu = false;
 
@@ -145,6 +145,54 @@ US_Startup(void)
 
 		 case 13:
 		   opt_cave_smooth = 2;
+		   break;
+
+		 case 14:
+		   opt_vid_mode = VID_MODEX_320X400;
+		   break;
+
+		 case 15:
+		   opt_vid_mode = VID_VESA_640X400;
+		   break;
+
+		 case 16:
+		   opt_vid_mode = VID_VESA_640X480;
+		   break;
+
+		 case 17:
+		   opt_vid_dbl = 1;
+		   break;
+
+		 case 18:
+		   opt_cave_depth = 0;
+		   break;
+
+		 case 19:
+		   opt_cave_depth = 1;
+		   break;
+
+		 case 20:
+		   opt_cave_depth = 2;
+		   break;
+
+		 case 21:
+		   opt_cave_depth = 3;
+		   break;
+
+		 case 22:
+		   opt_cave_hres = 0;
+		   break;
+
+		 case 23:
+		   opt_cave_hres = 1;
+		   break;
+
+		 case 24:
+		   opt_cave_hres = 2;
+		   break;
+
+		 case 25:
+		   opt_cave_hres = 3;
 		   break;
 		}
 	}

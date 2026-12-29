@@ -4,6 +4,9 @@
 AREATILE equ 107
 NUMAREAS equ 37
 
+.data
+extrn _draw_stride:dword
+
 .code
 
 ;============================================================================
@@ -37,11 +40,11 @@ _AsmDrawWallFast proc near
         add     edx, ebp
         sar     eax, 16
         and     eax, 63
-        dec     ecx
         mov     al, [esi + eax]
         mov     al, [ebx + eax]
         mov     [edi], al
-        lea     edi, [edi - 320]
+        sub     edi, _draw_stride
+        dec     ecx
         jnz     @@dw_norm
         jmp     @@dw_done
 
@@ -63,7 +66,7 @@ _AsmDrawWallFast proc near
         mov     al, [esi + eax]
         mov     al, [ebx + eax]
         mov     [edi], al
-        sub     edi, 320
+        sub     edi, _draw_stride
         dec     ecx
         jnz     @@dw_tall
 
@@ -114,7 +117,7 @@ _AsmDrawWallBlend proc near
         movzx   eax, byte ptr [ecx]
         mov     al, [ebx + eax]
         mov     [edi], al
-        sub     edi, 320
+        sub     edi, _draw_stride
         add     edx, [esp + 32]         ; z_step
         dec     dword ptr [esp + 24]
         jnz     @@dwb_norm
@@ -143,7 +146,7 @@ _AsmDrawWallBlend proc near
         movzx   eax, byte ptr [ecx]
         mov     al, [ebx + eax]
         mov     [edi], al
-        sub     edi, 320
+        sub     edi, _draw_stride
         add     edx, [esp + 32]         ; z_step
         dec     dword ptr [esp + 24]
         jnz     @@dwb_tall
@@ -209,7 +212,7 @@ _AsmDrawVaultSpan proc near
         movzx   eax, byte ptr [eax]
         mov     al, [ebp + eax]
         mov     [edi], al
-        add     edi, 320
+        add     edi, _draw_stride
         add     edx, [esp + 32]         ; z_step
         add     ebx, [esp + 40]         ; v_step
         dec     ecx
@@ -240,7 +243,7 @@ _AsmDrawVaultSpan proc near
         movzx   eax, byte ptr [eax]
         mov     al, [ebp + eax]
         mov     [edi], al
-        add     edi, 320
+        add     edi, _draw_stride
         add     edx, [esp + 32]         ; z_step
         add     ebx, [esp + 40]         ; v_step
         dec     ecx
@@ -272,7 +275,7 @@ _AsmDrawVaultSpan proc near
         movzx   eax, byte ptr [eax]
         mov     al, [ebp + eax]
         mov     [edi], al
-        add     edi, 320
+        add     edi, _draw_stride
         add     edx, [esp + 32]         ; z_step
         add     ebx, [esp + 40]         ; v_step
         dec     ecx
@@ -602,7 +605,7 @@ _AsmDrawVaultSpanBlend proc near
         movzx   eax, byte ptr [eax]
         mov     al, [ebp + eax]
         mov     [edi], al
-        add     edi, 320
+        add     edi, _draw_stride
         add     edx, [esp + 32]         ; z_step
         add     ebx, [esp + 40]         ; v_step
         dec     ecx
@@ -639,7 +642,7 @@ _AsmDrawVaultSpanBlend proc near
         movzx   eax, byte ptr [eax]
         mov     al, [ebp + eax]
         mov     [edi], al
-        add     edi, 320
+        add     edi, _draw_stride
         add     edx, [esp + 32]         ; z_step
         add     ebx, [esp + 40]         ; v_step
         dec     ecx
@@ -677,7 +680,7 @@ _AsmDrawVaultSpanBlend proc near
         movzx   eax, byte ptr [eax]
         mov     al, [ebp + eax]
         mov     [edi], al
-        add     edi, 320
+        add     edi, _draw_stride
         add     edx, [esp + 32]         ; z_step
         add     ebx, [esp + 40]         ; v_step
         dec     ecx

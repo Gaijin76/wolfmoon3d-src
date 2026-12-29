@@ -74,13 +74,22 @@ void Quit (char *error);
 #define SCREENSEG		0xa000
 
 #define SCREENWIDTH		320			// default screen width in bytes
-#define MAXSCANLINES	248			// size of ylookup table (supports 1.2x tall pano buffer)
+#define MAXSCANLINES	480			// size of ylookup table (up to 640x480)
 
 #define CHARWIDTH		8
 #define TILEWIDTH		16
 
 extern	byte		vram_backbuf[64000];
+extern	byte		hres_buf[640 * 480];
 extern	byte		latch_mem[131072];
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern	unsigned draw_stride;
+#ifdef __cplusplus
+}
+#endif
 
 //===========================================================================
 
@@ -159,10 +168,25 @@ void VL_SetScreen (int crtc, int pelpan);*/
 void VL_SetVGAPlaneMode (void);
 void VL_SetTextMode (void);
 void VL_Shutdown (void);
+enum {
+	VID_MODE13_320X200 = 0,
+	VID_MODEX_320X400  = 1,
+	VID_VESA_640X400   = 2,
+	VID_VESA_640X480   = 3,
+	VID_MODE_COUNT     = 4
+};
+
+extern int opt_vid_mode;
+extern int opt_vid_dbl;
+extern int vl_active_mode;
 extern boolean vl_hud_dirty;
 void VL_PresentScreen (void);
 void VL_PresentRect (int x, int y, int width, int height);
 void VL_PresentView (unsigned ofs, int width, int height);
+void VL_PresentHRes (int src_w, int src_h, int xdup, int status_h_on_screen);
+void VL_GetHResDims (int mode, int dbl, int *out_w, int *out_h, int *out_xdup, int *out_par_mul, int *out_hud_h);
+boolean VL_ApplyVideoMode (int mode);
+const char *VL_VideoModeName (int mode);
 
 void VL_FillPalette (int red, int green, int blue);
 void VL_SetColor	(int color, int red, int green, int blue);

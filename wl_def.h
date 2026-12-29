@@ -206,7 +206,7 @@ typedef struct
 
 #define MAXSCALEHEIGHT  256                             // largest scale on largest view
 
-#define MAXVIEWWIDTH            320
+#define MAXVIEWWIDTH            640
 
 #define MAPSIZE         64              // maps are 64*64
 #define mapshift        6               // 2^mapshift = MAPSIZE
@@ -1241,6 +1241,8 @@ extern  int             opt_half_cols;
 extern  boolean         opt_pano;
 extern  int             opt_cave_voxel;
 extern  int             opt_cave_smooth;
+extern  int             opt_cave_depth;
+extern  int             opt_cave_hres;
 extern  boolean         dbg_half_cols;
 extern  boolean         dbg_pano_cols;
 #define EXP_FLOOR       0x01

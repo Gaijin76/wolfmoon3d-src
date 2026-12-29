@@ -180,16 +180,8 @@ boolean fpscounter = true;
 
 int         fps_frames=0, fps_time=0, fps=0, fps_ms=0;
 static unsigned long real_frame_tics = 1;
-static unsigned long fps_win_tsc = 0;
 static unsigned long fps_win_tc = 0;
-static unsigned long fps_render_cyc = 0;
-static boolean fps_tsc_init = false;
-
-static unsigned long fps_rdtsc(void);
-#pragma aux fps_rdtsc = \
-   "rdtsc" \
-   value [eax] \
-   modify [edx];
+static boolean fps_win_init = false;
 
 int wallheight[MAXVIEWWIDTH];
 
@@ -330,6 +322,8 @@ int     CalcRotate (objtype *ob);
 void    DrawScaleds (void);
 void    CalcTics (void);
 void    FixOfs (void);
+extern int minheightdiv;
+
 void    ThreeDRefresh (void);
 
 
@@ -579,7 +573,7 @@ void ScalePost()
    ywcount=yd=wallheight[postx]>>3;
 
    if(yd<=0) yd=100;
-   yoffs=(horiz_y-ywcount)*320;
+   yoffs=(horiz_y-ywcount)* draw_stride;
    if(yoffs<0) yoffs=0;
    yoffs+=postx;
    yendoffs=horiz_y+ywcount-1;
@@ -596,7 +590,7 @@ void ScalePost()
    }
    if(yw<0) return;
    col=((byte *)postsource)[yw];
-   yendoffs=yendoffs*320+postx;
+   yendoffs=yendoffs* draw_stride+postx;
    while(yoffs<=yendoffs)
    {
       if(postwidth <= 1)
@@ -615,7 +609,7 @@ void ScalePost()
          if(yw<0) break;
          col=postsource[yw];
       }
-      yendoffs-=320;
+      yendoffs-=draw_stride;
    }
 }
 
@@ -644,6 +638,8 @@ int opt_half_cols = 3;
 boolean opt_pano = true;
 int opt_cave_voxel = 0;
 int opt_cave_smooth = 1;
+int opt_cave_depth = 0;
+int opt_cave_hres = 0;  /* 0=Auto (2x @ >=480w, 1x otherwise), 1=1x, 2=2x, 3=4x */
 #define CAVE_MAX_D9     896     /* 7.0 tiles (128 d9 units per tile) */
 #define CAVE_FADE_D9    640     /* fade rocks smoothly from 5.0 to 7.0 tiles */
 boolean dbg_half_cols = false;
@@ -807,11 +803,11 @@ static void EmitClippedSpriteRun(int lpix, int spr_wh, byte col, int y0, int y1)
    int n = col_socc_cnt[lpix];
    if(n == 0)
    {
-      byte *vmem = vbuf + y0 * 320 + lpix;
+      byte *vmem = vbuf + y0 * draw_stride + lpix;
       while(y0 < y1)
       {
          *vmem = col;
-         vmem += 320;
+         vmem += draw_stride;
          y0++;
       }
       return;
@@ -869,11 +865,11 @@ static void EmitClippedSpriteRun(int lpix, int spr_wh, byte col, int y0, int y1)
       for(i = 0; i < scnt; i++)
       {
          int yy = seg_a[i], ye = seg_b[i];
-         byte *vmem = vbuf + yy * 320 + lpix;
+         byte *vmem = vbuf + yy * draw_stride + lpix;
          while(yy < ye)
          {
             *vmem = col;
-            vmem += 320;
+            vmem += draw_stride;
             yy++;
          }
       }
@@ -1514,7 +1510,7 @@ static void FillColSpanDown(byte *vmem, int cnt, byte col)
    while(cnt-- > 0)
    {
       *vmem = col;
-      vmem += 320;
+      vmem += draw_stride;
    }
 }
 
@@ -2716,7 +2712,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
    }
 
    MarkColDrawnSpan(x, y_start, y_cur);
-   vmem = vbuf + y_cur * 320 + x;
+   vmem = vbuf + y_cur * draw_stride + x;
    prev_z = -32000;
    col = 0;
 
@@ -2774,7 +2770,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
       while(cnt-- > 0)
       {
          *vmem = col;
-         vmem -= 320;
+         vmem -= draw_stride;
       }
    }
    else if(opt_notex)
@@ -2786,7 +2782,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
       while(cnt-- > 0)
       {
          *vmem = col;
-         vmem -= 320;
+         vmem -= draw_stride;
       }
    }
    else if(has_col_light || has_col_shadow)
@@ -2874,7 +2870,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
             }
 #ifdef USE_ASM
             AsmDrawWallFast(vmem, cnt, z_fp, z_step, use_tex, p_slut ? p_slut : ident_lut, is_tall);
-            vmem -= cnt * 320;
+            vmem -= cnt * draw_stride;
             z_fp += (long)cnt * z_step;
             y_cur -= cnt;
 #else
@@ -2894,7 +2890,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
                   if(p_slut) col = p_slut[col];
                }
                *vmem = col;
-               vmem -= 320;
+               vmem -= draw_stride;
                y_cur--;
                z_fp += z_step;
             }
@@ -2945,7 +2941,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
                }
             }
             *vmem = col;
-            vmem -= 320;
+            vmem -= draw_stride;
             y_cur--;
             z_fp += z_step;
          }
@@ -2966,7 +2962,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
             if(slut) col = slut[col];
          }
          *vmem = col;
-         vmem -= 320;
+         vmem -= draw_stride;
          y_cur--;
          z_fp += z_step;
       }
@@ -2996,7 +2992,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
             if(slut) col = slut[col];
          }
          *vmem = col;
-         vmem -= 320;
+         vmem -= draw_stride;
          y_cur--;
          z_fp += z_step;
       }
@@ -3060,7 +3056,7 @@ static void DrawWallSliceRaw(int x, int zbot, int ztop, int wallh, byte *tex, in
                col = c1;
             }
             *vmem = col;
-            vmem -= 320;
+            vmem -= draw_stride;
             y_cur--;
             z_fp += z_step;
          }
@@ -3414,7 +3410,7 @@ static void EmitVaultBand(int y_target, int wpic, int bpic, long z_fp, long z_st
       long off = (long)(s0 - y_orig);
       long sz_fp = z_fp + off * z_step;
       long sv_fp = v_fp + off * v_step;
-      byte *svmem = vbuf + s0 * 320 + pixx;
+      byte *svmem = vbuf + s0 * draw_stride + pixx;
       if(!multi_br)
          MarkColDrawnSpan(pixx, s0, s1);
 
@@ -3477,7 +3473,7 @@ static void EmitVaultBand(int y_target, int wpic, int bpic, long z_fp, long z_st
                if(sh_s >= 0) pcol = shadow_lut[sh_s][pcol];
             }
             *svmem = pcol;
-            svmem += 320;
+            svmem += draw_stride;
             sz_fp += z_step;
             sv_fp += v_step;
             sx64_fp += vx64_step;
@@ -3511,7 +3507,7 @@ static void EmitVaultBand(int y_target, int wpic, int bpic, long z_fp, long z_st
             c1 = (tex_base + col_off)[vrow];
             c2 = (btex_base + col_off)[vrow];
             *svmem = slut_use[(c1 == c2) ? c1 : FAST_BLEND50(c1, c2)];
-            svmem += 320;
+            svmem += draw_stride;
             sz_fp += z_step;
             sv_fp += v_step;
          }
@@ -3542,7 +3538,7 @@ static void EmitVaultBand(int y_target, int wpic, int bpic, long z_fp, long z_st
             else if(vault_dark)
                pcol = half_bright_lut[pcol];
             *svmem = pcol;
-            svmem += 320;
+            svmem += draw_stride;
             sz_fp += z_step;
             sv_fp += v_step;
          }
@@ -5375,7 +5371,7 @@ static void DrawSlopeSegment(int tx, int ty, long x0, long y0, long x1, long y1)
          }
          if(y_top <= y_bot)
          {
-            byte *vmem = vbuf + y_bot * 320 + pixx;
+            byte *vmem = vbuf + y_bot * draw_stride + pixx;
             {
                boolean sv_sc = col_skip_ceil_span;
                col_skip_ceil_span = true;
@@ -5392,7 +5388,7 @@ static void DrawSlopeSegment(int tx, int ty, long x0, long y0, long x1, long y1)
                int yy;
                if(slut) pcol = slut[pcol];
                else if(slope_dark) pcol = half_bright_lut[pcol];
-               for(yy = y_bot; yy >= y_top; yy--, vmem -= 320)
+               for(yy = y_bot; yy >= y_top; yy--, vmem -= draw_stride)
                   *vmem = pcol;
             }
             else if(opt_notex == 2)
@@ -5402,7 +5398,7 @@ static void DrawSlopeSegment(int tx, int ty, long x0, long y0, long x1, long y1)
                int yy;
                if(slut) pcol = slut[pcol];
                else if(slope_dark) pcol = half_bright_lut[pcol];
-               for(yy = y_bot; yy >= y_top; yy--, vmem -= 320)
+               for(yy = y_bot; yy >= y_top; yy--, vmem -= draw_stride)
                   *vmem = pcol;
             }
             else
@@ -5427,7 +5423,7 @@ static void DrawSlopeSegment(int tx, int ty, long x0, long y0, long x1, long y1)
                }
                if(slope_lit || slope_shadow)
                {
-                  for(yy = y_bot; yy >= y_top; yy--, vmem -= 320, wx_fp += wx_step, wy_fp += wy_step, z_fp += z_step)
+                  for(yy = y_bot; yy >= y_top; yy--, vmem -= draw_stride, wx_fp += wx_step, wy_fp += wy_step, z_fp += z_step)
                   {
                      byte col = ftex[((wx_fp >> 4) & 0xfc0) + ((wy_fp >> 10) & 63)];
                      long sx64 = wx_fp >> 10;
@@ -5457,7 +5453,7 @@ static void DrawSlopeSegment(int tx, int ty, long x0, long y0, long x1, long y1)
                }
                else
                {
-                  for(yy = y_bot; yy >= y_top; yy--, vmem -= 320, wx_fp += wx_step, wy_fp += wy_step)
+                  for(yy = y_bot; yy >= y_top; yy--, vmem -= draw_stride, wx_fp += wx_step, wy_fp += wy_step)
                   {
                      byte col = ftex[((wx_fp >> 4) & 0xfc0) + ((wy_fp >> 10) & 63)];
                      if(slut) col = slut[col];
@@ -9159,8 +9155,8 @@ static void ProjectAndDrawVaultQuad(const vq_vert_t in_v[4], int wpic, boolean v
          for(k = 0; k < scnt; k++)
          {
             int yy = seg_a[k], ye = seg_b[k];
-            byte *vmem = vbuf + yy * 320 + x;
-            while(yy <= ye) { *vmem = flat_col; vmem += 320; yy++; }
+            byte *vmem = vbuf + yy * draw_stride + x;
+            while(yy <= ye) { *vmem = flat_col; vmem += draw_stride; yy++; }
          }
          continue;
       }
@@ -9184,7 +9180,7 @@ static void ProjectAndDrawVaultQuad(const vq_vert_t in_v[4], int wpic, boolean v
             double off_y = ((double)yy + 0.5) - vq_yt[x];
             long z_fp = z_base_fp + (long)(off_y * (double)z_step);
             long v_fp = v_base_fp + (long)(off_y * (double)v_step);
-            byte *vmem = vbuf + yy * 320 + x;
+            byte *vmem = vbuf + yy * draw_stride + x;
 #ifdef USE_ASM
             AsmDrawVaultSpan(vmem, cnt, z_fp, z_step, v_fp, v_step, tex_base, slut, 1);
 #else
@@ -9194,7 +9190,7 @@ static void ProjectAndDrawVaultQuad(const vq_vert_t in_v[4], int wpic, boolean v
                int v_interp = (int)(v_fp >> 16);
                byte pcol = (tex_base + ((v_interp & 63) << 6))[WallTexRow(z_interp, ceilz)];
                *vmem = slut[pcol];
-               vmem += 320;
+               vmem += draw_stride;
                z_fp += z_step;
                v_fp += v_step;
             }
@@ -10032,7 +10028,7 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
                         if((((long)(eff_bot - cur_viewz) * (long)wh_cyl) & 255L) >= 128L &&
                            y_top_cyl > cyl_ytop && y_top_cyl <= col_ybot && y_top_cyl <= y_bot_cyl)
                         {
-                           vbuf[(y_top_cyl - 1) * 320 + pixx] = vbuf[y_top_cyl * 320 + pixx];
+                           vbuf[(y_top_cyl - 1) * draw_stride + pixx] = vbuf[y_top_cyl * draw_stride + pixx];
                            MarkColDrawnSpan(pixx, y_top_cyl - 1, y_top_cyl - 1);
                            y_top_cyl--;
                         }
@@ -10142,7 +10138,7 @@ static boolean CheckOpenQuarterCell(int tx, int ty, long ent_x, long ent_y,
                            if((((long)(eff_bot - cur_viewz) * (long)wh_p) & 255L) >= 128L &&
                               y_top_p > p_ytop && y_top_p <= col_ybot && y_top_p <= y_bot_p)
                            {
-                              vbuf[(y_top_p - 1) * 320 + pixx] = vbuf[y_top_p * 320 + pixx];
+                              vbuf[(y_top_p - 1) * draw_stride + pixx] = vbuf[y_top_p * draw_stride + pixx];
                               MarkColDrawnSpan(pixx, y_top_p - 1, y_top_p - 1);
                               y_top_p--;
                            }
@@ -12931,12 +12927,12 @@ static void DrawSolidDoorUnderside (int x, int y0, int y1, int doorpage, int tex
                 int c;
                 if (sy0 > sy1) continue;
                 MarkColDrawnSpan(x, sy0, sy1);
-                vmem = vbuf + sy0 * 320 + x;
+                vmem = vbuf + sy0 * draw_stride + x;
                 c = sy1 - sy0 + 1;
                 while (c-- > 0)
                 {
                         *vmem = col;
-                        vmem += 320;
+                        vmem += draw_stride;
                 }
         }
         col_skip_floor_span = false;
@@ -13931,12 +13927,12 @@ void VGAClearScreen (void)
                         for (y = 0; y < half_h; y++)
                         {
                                 memset(dst, ceiling, row_bytes);
-                                dst += 320;
+                                dst += draw_stride;
                         }
                         for (y = half_h; y < viewheight; y++)
                         {
                                 memset(dst, floor_col, row_bytes);
-                                dst += 320;
+                                dst += draw_stride;
                         }
                 }
                 return;
@@ -13952,14 +13948,14 @@ void VGAClearScreen (void)
                         int sy = base_half - 1 - (half_h - 1 - y);
                         if (sy < 0) sy = 0;
                         memset(dst, ceil_row_col[sy], row_bytes);
-                        dst += 320;
+                        dst += draw_stride;
                 }
                 for (y = half_h; y < viewheight; y++)
                 {
                         int sy = base_half + (y - half_h);
                         if (sy >= viewheight) sy = viewheight - 1;
                         memset(dst, floor_row_col[sy], row_bytes);
-                        dst += 320;
+                        dst += draw_stride;
                 }
         }
 }
@@ -16422,7 +16418,7 @@ static void DrawTexturedFloor(void)
                                 byte s_dbg = (opt_notex == 1) ? dbg_col[DBG_SKY] : sky_flat_col;
                                 for (y = 0; y <= max_cy; y++)
                                 {
-                                        byte *dst = vbuf + y * 320;
+                                        byte *dst = vbuf + y * draw_stride;
                                         int sky_v = 127 + (((y - half_h) * 2) / 3);
                                         const byte *srow;
                                         if (sky_v < 0) sky_v = 0;
@@ -16478,7 +16474,7 @@ static void DrawTexturedFloor(void)
                                 long wy = row_cwy0[c_idx][y];
                                 long step4_x = row_csx[c_idx][y];
                                 long step4_y = row_csy[c_idx][y];
-                                byte *dst = vbuf + y * 320;
+                                byte *dst = vbuf + y * draw_stride;
                                 int dy = half_h - 1 - y;
                                 int dy_eq = (dy * 32) / dz;
                                 byte *lit_slut;
@@ -16632,7 +16628,7 @@ static void DrawTexturedFloor(void)
                                 long wy = row_fwy0[f_idx][y];
                                 long step4_x = row_fsx[f_idx][y];
                                 long step4_y = row_fsy[f_idx][y];
-                                byte *dst = vbuf + y * 320;
+                                byte *dst = vbuf + y * draw_stride;
                                 int dy = y - half_h;
                                 int dy_eq = (dy * 32) / dz;
                                 byte *lit_slut;
@@ -16875,7 +16871,7 @@ static void EmitTallColumnSlice (int lpix, int col_wh, const short col_tex[64],
 #if 0
 static void EmitClippedSpriteShadowRun(int lpix, int spr_wh, int y0, int y1)
 {
-        byte *vmem = vbuf + y0 * 320 + lpix;
+        byte *vmem = vbuf + y0 * draw_stride + lpix;
         if (!wall_shade_built)
                 BuildWallShadeLUT();
         if (col_socc_cnt[lpix] == 0)
@@ -16883,7 +16879,7 @@ static void EmitClippedSpriteShadowRun(int lpix, int spr_wh, int y0, int y1)
                 while (y0 < y1)
                 {
                         *vmem = shadow_lut[2][*vmem];
-                        vmem += 320;
+                        vmem += draw_stride;
                         y0++;
                 }
                 return;
@@ -16892,7 +16888,7 @@ static void EmitClippedSpriteShadowRun(int lpix, int spr_wh, int y0, int y1)
         {
                 if (!IsPixOccludedByColSocc(lpix, spr_wh, y0))
                         *vmem = shadow_lut[2][*vmem];
-                vmem += 320;
+                vmem += draw_stride;
                 y0++;
         }
 }
@@ -16991,10 +16987,12 @@ static int FindLampSpriteSplitRow (int shapenum)
         return 0;
 }
 
+static int cur_hr_par = 1;
+
 void ScaleShape (int xcenter, int shapenum, unsigned height)
 {
         t_compshape   *shape;
-        unsigned scale,pixheight;
+        unsigned scale,pixheight,pixwidth;
         unsigned starty,endy;
         word *cmdptr;
         word *cline;
@@ -17061,7 +17059,9 @@ void ScaleShape (int xcenter, int shapenum, unsigned height)
 #endif
 
         pixheight=scale*2;
-        actx=xcenter-scale;
+        pixwidth=(cur_hr_par > 1) ? ((pixheight + (unsigned)(cur_hr_par >> 1)) / (unsigned)cur_hr_par) : pixheight;
+        if(pixwidth < 1) pixwidth = 1;
+        actx=xcenter-(int)(pixwidth>>1);
         upperedge=horiz_y-(int)(((long)(cur_sprite_z+64-cur_viewz)*(long)height)/256L);
 
         {
@@ -17081,11 +17081,11 @@ void ScaleShape (int xcenter, int shapenum, unsigned height)
                         cmd_step = 1;
                 }
 
-        for(i=start_i,pixcnt=i*pixheight,rpix=(pixcnt>>6)+actx;i<=end_i;i++,cmdptr+=cmd_step)
+        for(i=start_i,pixcnt=i*pixwidth,rpix=(pixcnt>>6)+actx;i<=end_i;i++,cmdptr+=cmd_step)
         {
                 lpix=rpix;
                 if(lpix>=viewwidth) break;
-                pixcnt+=pixheight;
+                pixcnt+=pixwidth;
                 rpix=(pixcnt>>6)+actx;
                 if(lpix!=rpix && rpix>0)
                 {
@@ -17307,7 +17307,7 @@ static void ScaleTallColumnShape (int xcenter, int shapenum, unsigned height, sh
 void SimpleScaleShape (int xcenter, int shapenum, unsigned height)
 {
         t_compshape   *shape;
-        unsigned scale,pixheight;
+        unsigned scale,pixheight,pixwidth;
         unsigned starty,endy;
         word *cmdptr;
         word *cline;
@@ -17324,16 +17324,18 @@ void SimpleScaleShape (int xcenter, int shapenum, unsigned height)
         if(!scale/* || scale>maxscale*/) return;   // too close or far away
 
         pixheight=scale*2;
-        actx=xcenter-scale;
+        pixwidth=(cur_hr_par > 1) ? ((pixheight + (unsigned)(cur_hr_par >> 1)) / (unsigned)cur_hr_par) : pixheight;
+        if(pixwidth < 1) pixwidth = 1;
+        actx=xcenter-(int)(pixwidth>>1);
         upperedge=viewheight/2-scale;
 
         cmdptr=shape->dataofs;
 
-        for(i=shape->leftpix,pixcnt=i*pixheight,rpix=(pixcnt>>6)+actx;i<=shape->rightpix;i++,cmdptr++)
+        for(i=shape->leftpix,pixcnt=i*pixwidth,rpix=(pixcnt>>6)+actx;i<=shape->rightpix;i++,cmdptr++)
         {
                 lpix=rpix;
                 if(lpix>=viewwidth) break;
-                pixcnt+=pixheight;
+                pixcnt+=pixwidth;
                 rpix=(pixcnt>>6)+actx;
                 if(lpix!=rpix && rpix>0)
                 {
@@ -17352,7 +17354,7 @@ void SimpleScaleShape (int xcenter, int shapenum, unsigned height)
                                         ycnt=j*pixheight;
                                         screndy=(ycnt>>6)+upperedge;
                                         if(screndy<0) vmem=vbuf+lpix;
-                                        else vmem=vbuf+screndy*320+lpix;
+                                        else vmem=vbuf+screndy* draw_stride+lpix;
                                         for(;j<endy;j++)
                                         {
                                                 scrstarty=screndy;
@@ -17369,7 +17371,7 @@ void SimpleScaleShape (int xcenter, int shapenum, unsigned height)
                                                                 while(scrstarty<screndy)
                                                                 {
                                                                         *vmem=col;
-                                                                        vmem+=320;
+                                                                        vmem+=draw_stride;
                                                                         scrstarty++;
                                                                 }
                                                         }
@@ -17856,7 +17858,7 @@ static void DrawPanelSpriteSlice (const panel_spr_col_t *ps)
                                         continue;
                                 if (curshades) col = curshades[col];
                                 {
-                                        byte *vmem = vbuf + scrstarty * 320 + lpix;
+                                        byte *vmem = vbuf + scrstarty * draw_stride + lpix;
                                         for (y = scrstarty; y < screndy; y++)
                                         {
                                                 if (!row_drawn[y])
@@ -17864,7 +17866,7 @@ static void DrawPanelSpriteSlice (const panel_spr_col_t *ps)
                                                         row_drawn[y] = 1;
                                                         *vmem = col;
                                                 }
-                                                vmem += 320;
+                                                vmem += draw_stride;
                                         }
                                 }
                         }
@@ -18005,8 +18007,8 @@ static void DrawHorizSpriteSlice (const panel_spr_col_t *ps)
         dir = ps->tc;
         {
                 double dx = wx1 - wx0, dy = wy1 - wy0;
-                byte *vmem = vbuf + ys0 * 320 + lpix;
-                for (y = ys0; y <= ys1; y++, vmem += 320)
+                byte *vmem = vbuf + ys0 * draw_stride + lpix;
+                for (y = ys0; y <= ys1; y++, vmem += draw_stride)
                 {
                         double dy_scr, z_in, z_out, dz, az;
                         if (col_socc_cnt[lpix] > 0 && IsPixOccludedByColSocc(lpix, ps->wh, y))
@@ -18690,7 +18692,7 @@ void    FixOfs (void)
 
 #ifdef DEBUGRAYTRACER
 #define LOGF if(dolog) fprintf
-#define MARKPIX(y,col) vbuf[pixx+(y)*320]=(col);
+#define MARKPIX(y,col) vbuf[pixx+(y)* draw_stride]=(col);
 #else
 #define LOGF 0 &&
 #define MARKPIX(y,col)
@@ -19005,7 +19007,7 @@ static void TraceAndRenderColumn(int col_x, sr_probe_t *out_probe)
 #ifdef DEBUGRAYTRACER
 		  if(pixx==93)
 		  {
-			  vbuf[pixx+320]=14;
+			  vbuf[pixx+ draw_stride]=14;
 			  if(logpressed)
 			  {
 				  if(!Keyboard[sc_L]) logpressed=0;
@@ -20629,12 +20631,12 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
                     byte *vp = vbuf + col;
                     if (dbg_half_cols)
                     {
-                        for (yy = 0; yy < viewheight; yy++, vp += 320)
+                        for (yy = 0; yy < viewheight; yy++, vp += draw_stride)
                             vp[1] = 0x2C;
                     }
                     else
                     {
-                        for (yy = 0; yy < viewheight; yy++, vp += 320)
+                        for (yy = 0; yy < viewheight; yy++, vp += draw_stride)
                             vp[1] = vp[0];
                     }
                     wallheight[c2] = wh_c;
@@ -20711,12 +20713,12 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
                 byte *vp = vbuf + col;
                 if (dbg_half_cols)
                 {
-                    for (yy = 0; yy < viewheight; yy++, vp += 320)
+                    for (yy = 0; yy < viewheight; yy++, vp += draw_stride)
                         vp[1] = 0x2C;
                 }
                 else
                 {
-                    for (yy = 0; yy < viewheight; yy++, vp += 320)
+                    for (yy = 0; yy < viewheight; yy++, vp += draw_stride)
                         vp[1] = vp[0];
                 }
                 wallheight[c2] = wh_c;
@@ -20790,12 +20792,12 @@ static void CopyHalfColFromPrev(int src_col, int dst_col)
     byte *vp = vbuf + src_col;
     if (dbg_half_cols)
     {
-        for (yy = 0; yy < viewheight; yy++, vp += 320)
+        for (yy = 0; yy < viewheight; yy++, vp += draw_stride)
             vp[1] = 0x2C;
     }
     else
     {
-        for (yy = 0; yy < viewheight; yy++, vp += 320)
+        for (yy = 0; yy < viewheight; yy++, vp += draw_stride)
             vp[1] = vp[0];
     }
     wallheight[dst_col] = wallheight[src_col];
@@ -20969,7 +20971,7 @@ void AsmRefresh()
 
 #define PANO_COLS (MAXVIEWWIDTH * 3 / 2)
 #define PANO_H    248
-static byte pano_tall_buf[320 * PANO_H];
+static byte pano_tall_buf[MAXVIEWWIDTH * PANO_H];
 static byte pano_pix[PANO_COLS * PANO_H];
 static int pano_tall_h = 200, pano_extra_top = 0, pano_extra_bot = 0;
 static int pano_horiz_override = -1;
@@ -21276,9 +21278,9 @@ static void PanoCaptureRange(int x0, int x1, boolean to_left)
             pano_topdoor_y[slot] = col_topdoor_y[sx];
             pano_botdoor_wh[slot] = PanoClampWH(col_botdoor_wh[sx]);
             pano_botdoor_y[slot] = col_botdoor_y[sx];
-            for (y = 0; y < pano_tall_h; y++, src += 320)
+            for (y = 0; y < pano_tall_h; y++, src += draw_stride)
                 dst[y] = *src;
-            for (y = 0; y < viewheight; y++, scr += 320)
+            for (y = 0; y < viewheight; y++, scr += draw_stride)
                 *scr = dst[y + pano_extra_top];
         }
     }
@@ -21314,7 +21316,7 @@ static void PanoShowRange(int x_lo, int x_hi)
             const byte *f = from + pano_extra_top;
             wallheight[x] = pano_wh[at];
             PanoApplySlotOcc(x, at, false, half_h, src_half_h, there, here);
-            for (y = 0; y < viewheight; y++, to += 320)
+            for (y = 0; y < viewheight; y++, to += draw_stride)
                 *to = f[y];
         }
         else
@@ -21339,8 +21341,8 @@ static void PanoShowRange(int x_lo, int x_hi)
                 }
             }
             src_fp = src_fp0;
-            col_ptr = to + half_h * 320;
-            for (y = half_h; y < y_bot_lim; y++, col_ptr += 320)
+            col_ptr = to + half_h * draw_stride;
+            for (y = half_h; y < y_bot_lim; y++, col_ptr += draw_stride)
             {
                 *col_ptr = from[src_fp >> 16];
                 src_fp += step_fp;
@@ -21348,7 +21350,7 @@ static void PanoShowRange(int x_lo, int x_hi)
             if (y_bot_lim < viewheight)
             {
                 byte c = from[pano_tall_h - 1];
-                for (y = y_bot_lim; y < viewheight; y++, col_ptr += 320)
+                for (y = y_bot_lim; y < viewheight; y++, col_ptr += draw_stride)
                     *col_ptr = c;
             }
             y_top_lim = 0;
@@ -21364,8 +21366,8 @@ static void PanoShowRange(int x_lo, int x_hi)
                 }
             }
             src_fp = src_fp0;
-            col_ptr = to + (half_h - 1) * 320;
-            for (y = half_h - 1; y >= y_top_lim; y--, col_ptr -= 320)
+            col_ptr = to + (half_h - 1) * draw_stride;
+            for (y = half_h - 1; y >= y_top_lim; y--, col_ptr -= draw_stride)
             {
                 *col_ptr = from[src_fp >> 16];
                 src_fp -= step_fp;
@@ -21373,7 +21375,7 @@ static void PanoShowRange(int x_lo, int x_hi)
             if (y_top_lim > 0)
             {
                 byte c = from[0];
-                for (y = y_top_lim - 1; y >= 0; y--, col_ptr -= 320)
+                for (y = y_top_lim - 1; y >= 0; y--, col_ptr -= draw_stride)
                     *col_ptr = c;
             }
         }
@@ -21382,17 +21384,17 @@ static void PanoShowRange(int x_lo, int x_hi)
             if ((x == x_lo && x_lo > 0) || (x == x_hi - 1 && x_hi < viewwidth))
             {
                 byte *dp = vbuf + x;
-                for (y = 0; y < viewheight; y++, dp += 320)
+                for (y = 0; y < viewheight; y++, dp += draw_stride)
                     *dp = 0x6C;
             }
             else
             {
                 int band = (viewheight >= 16) ? 5 : 2;
                 byte *dp = vbuf + x;
-                for (y = 0; y < band; y++, dp += 320)
+                for (y = 0; y < band; y++, dp += draw_stride)
                     *dp = 0x6C;
-                dp = vbuf + (viewheight - band) * 320 + x;
-                for (y = viewheight - band; y < viewheight; y++, dp += 320)
+                dp = vbuf + (viewheight - band) * draw_stride + x;
+                for (y = viewheight - band; y < viewheight; y++, dp += draw_stride)
                     *dp = 0x6C;
             }
         }
@@ -21439,15 +21441,20 @@ static signed char cave_sh_ceil[CAVE_HM_AREA];
 static byte cave_max_f_16[16 * 16];
 static byte cave_max_c_16[16 * 16];
 
-#define CAVE_TEX_SLOTS  24
+#define CAVE_TEX_SLOTS  12
+#define CAVE_COL_SIZE   256
+#define CAVE_COL_AREA   (CAVE_COL_SIZE * CAVE_COL_SIZE)
 static boolean cave_pal_lum_built = false;
 static byte cave_pal_lum[256];
+static short cave_rgb555_lut[32768];
+static boolean cave_rgb555_init = false;
 static word cave_pic_slot[MAXWALLTILES * 2];
 static int  cave_slot_owner[CAVE_TEX_SLOTS];
 static int  cave_next_slot = 0;
 static int  cave_cache_smooth = -1;
 static byte cave_tex_h[CAVE_TEX_SLOTS][CAVE_HM_AREA];
-static signed char cave_tex_sh[CAVE_TEX_SLOTS][CAVE_HM_AREA];
+static byte cave_tex_col[CAVE_TEX_SLOTS][CAVE_COL_AREA];
+static signed char cave_tex_sh[CAVE_TEX_SLOTS][CAVE_COL_AREA];
 static byte cave_tex_max16[CAVE_TEX_SLOTS][16 * 16];
 static byte cave_tex_amp_lo[CAVE_TEX_SLOTS];
 static byte cave_tex_amp_hi[CAVE_TEX_SLOTS];
@@ -21807,10 +21814,30 @@ static void CaveEnsureTexCacheInit(void)
         cave_cache_smooth = opt_cave_smooth;
 }
 
+static byte CaveFastRGBToPal(int r, int g, int b)
+{
+        int key;
+        if (!cave_rgb555_init)
+        {
+                int i;
+                for (i = 0; i < 32768; i++)
+                        cave_rgb555_lut[i] = -1;
+                cave_rgb555_init = true;
+        }
+        if (r < 0) r = 0; else if (r > 63) r = 63;
+        if (g < 0) g = 0; else if (g > 63) g = 63;
+        if (b < 0) b = 0; else if (b > 63) b = 63;
+        key = ((r >> 1) << 10) | ((g >> 1) << 5) | (b >> 1);
+        if (cave_rgb555_lut[key] < 0)
+                cave_rgb555_lut[key] = (short)FindClosestPaletteColor(r, g, b);
+        return (byte)cave_rgb555_lut[key];
+}
+
 static int CaveGetTexSlot(word pic)
 {
         static byte raw_n[CAVE_HM_AREA];
         static byte blur_tmp[CAVE_HM_AREA];
+        static short sh64_fp[CAVE_HM_AREA];
         byte *tex_p;
         int n[16];
         int slot, u, v, idx, b, t_top, k, bx, by, passes, p;
@@ -21843,8 +21870,15 @@ static int CaveGetTexSlot(word pic)
         if (t_top <= b)
         {
                 memset(cave_tex_h[slot], 0, CAVE_HM_AREA);
-                memset(cave_tex_sh[slot], 0, CAVE_HM_AREA);
+                memset(cave_tex_sh[slot], 0, CAVE_COL_AREA);
                 memset(cave_tex_max16[slot], 0, 16 * 16);
+                for (u = 0; u < CAVE_COL_SIZE; u++)
+                {
+                        int r64 = (u >> 2) << 6;
+                        int r256 = u << 8;
+                        for (v = 0; v < CAVE_COL_SIZE; v++)
+                                cave_tex_col[slot][r256 | v] = tex_p[r64 | (v >> 2)];
+                }
                 cave_tex_amp_lo[slot] = 0;
                 cave_tex_amp_hi[slot] = 0;
                 return slot;
@@ -21859,6 +21893,41 @@ static int CaveGetTexSlot(word pic)
                 k = (int)cave_pal_lum[tex_p[idx]] - b;
                 raw_n[idx] = (byte)((k <= 0) ? 0 : ((k <= 8) ? (4 * k) : (32 + 2 * (k - 8))));
         }
+
+        /* Despeckle + 1-texel bevel-ridge clamp: snips isolated 1-texel spikes AND
+         * 1-texel-wide bright highlight strips painted beside dark mortar lines down
+         * to the neighboring tile body height, without blurring edges or darkening grout.
+         * Also fills isolated 1-texel pinholes. Active even with CaveSm:Off. */
+        for (u = 0; u < CAVE_HM_SIZE; u++)
+        {
+                int uc = u << 6;
+                int um = ((u - 1) & CAVE_HM_MASK) << 6;
+                int up = ((u + 1) & CAVE_HM_MASK) << 6;
+                for (v = 0; v < CAVE_HM_SIZE; v++)
+                {
+                        int vm = (v - 1) & CAVE_HM_MASK;
+                        int vp = (v + 1) & CAVE_HM_MASK;
+                        byte n0 = raw_n[um | v];
+                        byte n1 = raw_n[up | v];
+                        byte n2 = raw_n[uc | vm];
+                        byte n3 = raw_n[uc | vp];
+                        byte n_min = n0;
+                        byte cur = raw_n[uc | v];
+                        if (n1 < n_min) n_min = n1;
+                        if (n2 < n_min) n_min = n2;
+                        if (n3 < n_min) n_min = n3;
+                        /* Clamp 1-texel bright ridges across U or V (includes isolated spikes) */
+                        if (cur > n0 && cur > n1)
+                                cur = (n0 > n1) ? n0 : n1;
+                        if (cur > n2 && cur > n3)
+                                cur = (n2 > n3) ? n2 : n3;
+                        /* Fill isolated 1-texel pinholes without touching 1-texel mortar lines */
+                        if (cur < n_min)
+                                cur = n_min;
+                        blur_tmp[uc | v] = cur;
+                }
+        }
+        memcpy(raw_n, blur_tmp, CAVE_HM_AREA);
 
         /* FastDoom separable [1, 2, 1] >> 2 wrapping blur (0=Off, 3=Soft, 6=High). */
         passes = (opt_cave_smooth >= 2) ? 6 : ((opt_cave_smooth == 1) ? 3 : 0);
@@ -21899,8 +21968,92 @@ static int CaveGetTexSlot(word pic)
         cave_tex_amp_lo[slot] = 5;
         cave_tex_amp_hi[slot] = 10;
 
-        /* Symmetric cavity AO + gentle height-based top lighting (-2 brighter .. +3 darker)
-         * so relief looks identical from all compass directions with brighter raised tops. */
+        /* 4x upsampled 256x256 color cache: nearest-neighbor when CaveSm:Off,
+         * bilinear RGB (+ optional 1-2-1 pass on High) centered on texel centers (-0.5 texel)
+         * so foreground ridges show silky 1-pixel columns instead of fat 64x64 stripes. */
+        if (opt_cave_smooth <= 0)
+        {
+                for (u = 0; u < CAVE_COL_SIZE; u++)
+                {
+                        int r64 = (u >> 2) << 6;
+                        int r256 = u << 8;
+                        for (v = 0; v < CAVE_COL_SIZE; v++)
+                                cave_tex_col[slot][r256 | v] = tex_p[r64 | (v >> 2)];
+                }
+        }
+        else
+        {
+                static byte col_r[CAVE_HM_AREA], col_g[CAVE_HM_AREA], col_b[CAVE_HM_AREA];
+                static byte tmp_r[CAVE_HM_AREA], tmp_g[CAVE_HM_AREA], tmp_b[CAVE_HM_AREA];
+                const byte *sr = col_r, *sg = col_g, *sb = col_b;
+                for (idx = 0; idx < CAVE_HM_AREA; idx++)
+                {
+                        int c = (int)tex_p[idx] * 3;
+                        col_r[idx] = gamepal[c];
+                        col_g[idx] = gamepal[c + 1];
+                        col_b[idx] = gamepal[c + 2];
+                }
+                if (opt_cave_smooth >= 2)
+                {
+                        for (u = 0; u < CAVE_HM_SIZE; u++)
+                        {
+                                int uc = u << 6;
+                                for (v = 0; v < CAVE_HM_SIZE; v++)
+                                {
+                                        int vm = (v - 1) & CAVE_HM_MASK;
+                                        int vp = (v + 1) & CAVE_HM_MASK;
+                                        tmp_r[uc | v] = (byte)(((int)col_r[uc | vm] + ((int)col_r[uc | v] << 1) + (int)col_r[uc | vp] + 2) >> 2);
+                                        tmp_g[uc | v] = (byte)(((int)col_g[uc | vm] + ((int)col_g[uc | v] << 1) + (int)col_g[uc | vp] + 2) >> 2);
+                                        tmp_b[uc | v] = (byte)(((int)col_b[uc | vm] + ((int)col_b[uc | v] << 1) + (int)col_b[uc | vp] + 2) >> 2);
+                                }
+                        }
+                        for (u = 0; u < CAVE_HM_SIZE; u++)
+                        {
+                                int uc = u << 6;
+                                int um = ((u - 1) & CAVE_HM_MASK) << 6;
+                                int up = ((u + 1) & CAVE_HM_MASK) << 6;
+                                for (v = 0; v < CAVE_HM_SIZE; v++)
+                                {
+                                        col_r[uc | v] = (byte)(((int)tmp_r[um | v] + ((int)tmp_r[uc | v] << 1) + (int)tmp_r[up | v] + 2) >> 2);
+                                        col_g[uc | v] = (byte)(((int)tmp_g[um | v] + ((int)tmp_g[uc | v] << 1) + (int)tmp_g[up | v] + 2) >> 2);
+                                        col_b[uc | v] = (byte)(((int)tmp_b[um | v] + ((int)tmp_b[uc | v] << 1) + (int)tmp_b[up | v] + 2) >> 2);
+                                }
+                        }
+                }
+                for (u = 0; u < CAVE_COL_SIZE; u++)
+                {
+                        /* Sample at texel-centered (u*256 + 128 - 512) -> 4 sub-steps per texel */
+                        long wxh = ((long)u << 8) - 384L;
+                        int u0 = (int)((wxh >> 10) & 63);
+                        int u1 = (u0 + 1) & 63;
+                        int fu = (int)((wxh >> 4) & 63);
+                        int r0 = u0 << 6;
+                        int r1 = u1 << 6;
+                        int r256 = u << 8;
+                        for (v = 0; v < CAVE_COL_SIZE; v++)
+                        {
+                                long wyh = ((long)v << 8) - 384L;
+                                int v0 = (int)((wyh >> 10) & 63);
+                                int v1 = (v0 + 1) & 63;
+                                int fv = (int)((wyh >> 4) & 63);
+                                int i00 = r0 | v0, i10 = r1 | v0, i01 = r0 | v1, i11 = r1 | v1;
+                                int rr0 = (int)sr[i00] + ((((int)sr[i10] - (int)sr[i00]) * fu) >> 6);
+                                int rr1 = (int)sr[i01] + ((((int)sr[i11] - (int)sr[i01]) * fu) >> 6);
+                                int gg0 = (int)sg[i00] + ((((int)sg[i10] - (int)sg[i00]) * fu) >> 6);
+                                int gg1 = (int)sg[i01] + ((((int)sg[i11] - (int)sg[i01]) * fu) >> 6);
+                                int bb0 = (int)sb[i00] + ((((int)sb[i10] - (int)sb[i00]) * fu) >> 6);
+                                int bb1 = (int)sb[i01] + ((((int)sb[i11] - (int)sb[i01]) * fu) >> 6);
+                                int r = rr0 + (((rr1 - rr0) * fv) >> 6);
+                                int g = gg0 + (((gg1 - gg0) * fv) >> 6);
+                                int bl = bb0 + (((bb1 - bb0) * fv) >> 6);
+                                cave_tex_col[slot][r256 | v] = CaveFastRGBToPal(r, g, bl);
+                        }
+                }
+        }
+
+        /* Symmetric cavity AO + gentle height-based top lighting (-2 brighter .. +3 darker).
+         * Keep values in 8.8 fixed point while bilinearly upsampling to 256x256 and round
+         * only at the end to eliminate premature integer stepping. */
         {
                 int ao_div = (opt_cave_smooth >= 2) ? 32 : 24;
                 int h_div = (opt_cave_smooth >= 2) ? 120 : 104;
@@ -21920,9 +22073,33 @@ static int CaveGetTexSlot(word pic)
                                 int h_v_m = (int)cave_tex_h[slot][uc | vm];
                                 int avg = (h_u_p + h_u_m + h_v_p + h_v_m) >> 2;
                                 int cur_h = (int)cave_tex_h[slot][cur];
-                                int sh = ((avg - cur_h) / ao_div) + ((128 - cur_h) / h_div);
-                                if (sh < -2) sh = -2; else if (sh > 3) sh = 3;
-                                cave_tex_sh[slot][cur] = (signed char)sh;
+                                int sh_fp = (((avg - cur_h) << 8) / ao_div) + (((128 - cur_h) << 8) / h_div);
+                                if (sh_fp < -512) sh_fp = -512; else if (sh_fp > 768) sh_fp = 768;
+                                sh64_fp[cur] = (short)sh_fp;
+                        }
+                }
+                for (u = 0; u < CAVE_COL_SIZE; u++)
+                {
+                        long wxh = ((long)u << 8) - 384L;
+                        int u0 = (int)((wxh >> 10) & 63);
+                        int u1 = (u0 + 1) & 63;
+                        int fu = (int)((wxh >> 4) & 63);
+                        int r0 = u0 << 6;
+                        int r1 = u1 << 6;
+                        int r256 = u << 8;
+                        for (v = 0; v < CAVE_COL_SIZE; v++)
+                        {
+                                long wyh = ((long)v << 8) - 384L;
+                                int v0 = (int)((wyh >> 10) & 63);
+                                int v1 = (v0 + 1) & 63;
+                                int fv = (int)((wyh >> 4) & 63);
+                                int s00 = (int)sh64_fp[r0 | v0], s10 = (int)sh64_fp[r1 | v0];
+                                int s01 = (int)sh64_fp[r0 | v1], s11 = (int)sh64_fp[r1 | v1];
+                                int s0 = s00 + (((s10 - s00) * fu) >> 6);
+                                int s1 = s01 + (((s11 - s01) * fu) >> 6);
+                                int sv = (s0 + (((s1 - s0) * fv) >> 6) + 128) >> 8;
+                                if (sv < -2) sv = -2; else if (sv > 3) sv = 3;
+                                cave_tex_sh[slot][r256 | v] = (signed char)sv;
                         }
                 }
         }
@@ -21990,8 +22167,13 @@ static void CaveWriteColSpan(int x, int y0, int y1_excl, int wh, byte base_col,
         if (orig_socc_cnt == 0)
         {
                 int span = y1_excl - y0;
-                byte *vp = vbuf + y0 * 320 + x;
-                for (i = 0; i < span; i++, vp += 320)
+                byte *vp = vbuf + y0 * draw_stride + x;
+                if (span == 1)
+                {
+                        *vp = c_top;
+                        return;
+                }
+                for (i = 0; i < span; i++, vp += draw_stride)
                         *vp = c_top;
                 return;
         }
@@ -22034,9 +22216,9 @@ static void CaveWriteColSpan(int x, int y0, int y1_excl, int wh, byte base_col,
         for (s = 0; s < scnt; s++)
         {
                 int a = seg_a[s], b = seg_b[s];
-                byte *vp = vbuf + a * 320 + x;
+                byte *vp = vbuf + a * draw_stride + x;
                 int y;
-                for (y = a; y < b; y++, vp += 320)
+                for (y = a; y < b; y++, vp += draw_stride)
                         *vp = c_top;
         }
 }
@@ -22329,6 +22511,11 @@ static void RenderCaveVoxelPass(int x_lo, int x_hi)
         max_hc = (opt_cave_voxel >= 2) ? 12 : 6;
         hn_half = (int)(heightnumerator >> 1);
 
+        int base_hstep = (opt_cave_hres == 1) ? 1 :
+                         (opt_cave_hres == 2) ? 2 :
+                         (opt_cave_hres >= 3) ? 4 :
+                         ((viewwidth >= 480) ? 2 : 1);
+
         for (x = x_lo; x <= x_hi; )
         {
                 int angl = midangle + pixelangle[x];
@@ -22353,9 +22540,29 @@ static void RenderCaveVoxelPass(int x_lo, int x_hi)
                 boolean c_is_dark = false, c_allow_floor = false, c_allow_ceil = false;
                 boolean c_is_p2_spec = false, c_has_light = false;
                 boolean c_has_fl_shadow = false, c_has_wl_shadow = false;
-                boolean do_pair = (half_active_now && (x + 1 <= x_hi) &&
-                                   orig_socc_cnt == 0 && orig_clip_cnt == 0 &&
-                                   col_topdoor_wh[x] == 0 && col_botdoor_wh[x] == 0);
+                boolean has_any_clip = (orig_clip_cnt > 0 || col_topdoor_wh[x] > 0 || col_botdoor_wh[x] > 0);
+                int h_span = base_hstep;
+                if (h_span < 2 && half_active_now)
+                        h_span = 2;
+                if (x + h_span - 1 > x_hi)
+                        h_span = x_hi - x + 1;
+                if (h_span > 1)
+                {
+                        int ok_span = 1, dx;
+                        if (orig_socc_cnt == 0 && !has_any_clip)
+                        {
+                                for (dx = 1; dx < h_span; dx++)
+                                {
+                                        if (col_socc_cnt[x + dx] == 0 && col_clip_cnt[x + dx] == 0 &&
+                                            col_topdoor_wh[x + dx] == 0 && col_botdoor_wh[x + dx] == 0 &&
+                                            wallheight[x + dx] <= wallheight[x])
+                                                ok_span++;
+                                        else
+                                                break;
+                                }
+                        }
+                        h_span = ok_span;
+                }
 
                 while (angl < 0) angl += FINEANGLES;
                 while (angl >= FINEANGLES) angl -= FINEANGLES;
@@ -22374,8 +22581,7 @@ static void RenderCaveVoxelPass(int x_lo, int x_hi)
                         long wy = viewy + ((d9 * ky) >> 3);
                         int tx = (int)(wx >> TILESHIFT);
                         int ty = (int)(wy >> TILESHIFT);
-                        int ta, hu, hv, hidx, tu, tv, wh, fog_s, pc;
-                        int yc_lo, yc_hi;
+                        int ta, hu, hv, hidx, tu, tv, wh, pc;
                         long atten, atten_f, atten_c;
                         short fz, cz;
                         byte t, sp, fl, ef, ef_c;
@@ -22385,10 +22591,29 @@ static void RenderCaveVoxelPass(int x_lo, int x_hi)
                         word plat_pic = 0;
                         int hf, hc;
 
-                        if (d9 < 160)      dd9 = 2;
-                        else if (d9 < 320) dd9 = 4;
-                        else if (d9 < 576) dd9 = 8;
-                        else               dd9 = 16;
+                        /* Screen-space adaptive depth LOD: keeps consecutive slices within
+                         * target_px (4/3/2/1 px) based on actual viewing angle (horiz_y)
+                         * and remaining vertical distance from horizon (dy_vis). */
+                        {
+                                int dy_f = y_floor_lim - hy;
+                                int dy_c = hy - y_ceil_lim;
+                                int dy_vis = (dy_f > dy_c) ? dy_f : dy_c;
+                                int target_px = (opt_cave_depth >= 3) ? 1 :
+                                                (opt_cave_depth == 2) ? 2 :
+                                                (opt_cave_depth == 1) ? 3 : 4;
+                                int d9_p = d9 * target_px;
+                                if (dy_vis < 1) dy_vis = 1;
+                                if ((dy_vis << 4) <= d9_p && opt_cave_depth < 3)
+                                        dd9 = 16;
+                                else if ((dy_vis << 3) <= d9_p)
+                                        dd9 = 8;
+                                else if ((dy_vis << 2) <= d9_p)
+                                        dd9 = 4;
+                                else if ((dy_vis << 1) <= d9_p)
+                                        dd9 = 2;
+                                else
+                                        dd9 = (opt_cave_depth == 0) ? 2 : 1;
+                        }
 
                         if ((unsigned)tx >= (unsigned)mapwidth || (unsigned)ty >= (unsigned)mapheight)
                                 break;
@@ -22563,6 +22788,26 @@ static void RenderCaveVoxelPass(int x_lo, int x_hi)
                                 if (cz > fz + 16 && eff_max_hc > (int)(cz - fz - 16))
                                         eff_max_hc = (int)(cz - fz - 16);
                                 if (eff_max_hc < 0) eff_max_hc = 0;
+
+                                /* Off-screen guard: skip slices whose maximum possible floor peak
+                                 * stays below vh AND ceiling stalactite stays above 0. */
+                                if (sp != CELL_SLOPE)
+                                {
+                                        int yf_hi = (allow_floor && fz < cur_viewz)
+                                                    ? (hy - (int)(((long)(fz + eff_max_hf + 1 - cur_viewz) * (long)wh) >> 8))
+                                                    : vh;
+                                        int yc_lo_b = (allow_ceil && cz > cur_viewz)
+                                                      ? (hy - (int)(((long)(cz - eff_max_hc - 1 - cur_viewz) * (long)wh) >> 8))
+                                                      : -1;
+                                        if (yf_hi >= y_floor_lim && yc_lo_b < y_ceil_lim)
+                                        {
+                                                prev_tx = tx;
+                                                prev_ty = ty;
+                                                prev_fz = fz;
+                                                d9 += (dd9 < 4) ? 4 : dd9;
+                                                continue;
+                                        }
+                                }
                                 ta = c_ta;
                                 is_dark = c_is_dark;
                                 (void)ta;
@@ -22639,8 +22884,8 @@ static void RenderCaveVoxelPass(int x_lo, int x_hi)
                                         int tbidx = ((tu >> 2) << 4) | (tv >> 2);
                                         int maxf_b = (sf_slot >= 0) ? (int)cave_tex_max16[sf_slot][tbidx] : (int)cave_max_f_16[bidx];
                                         int maxc_b = (sc_slot >= 0) ? (int)cave_tex_max16[sc_slot][tbidx] : (int)cave_max_c_16[bidx];
-                                        int mf = allow_floor ? (int)(((long)maxf_b * (long)eff_max_hf * atten_f) >> 16) : 0;
-                                        int mc = allow_ceil  ? (int)(((long)maxc_b * (long)eff_max_hc * atten_c) >> 16) : 0;
+                                        int mf = allow_floor ? ((int)(((long)maxf_b * (long)eff_max_hf * atten_f) >> 16) + 1) : 0;
+                                        int mc = allow_ceil  ? ((int)(((long)maxc_b * (long)eff_max_hc * atten_c) >> 16) + 1) : 0;
                                         int yf_max = (allow_floor && fz < cur_viewz) ? (hy - (int)(((long)(fz + mf - cur_viewz) * (long)wh) >> 8)) : vh;
                                         int yc_max = (allow_ceil  && cz > cur_viewz) ? (hy - (int)(((long)(cz - mc - cur_viewz) * (long)wh) >> 8)) : -1;
                                         if (yf_max >= y_floor_lim && yc_max < y_ceil_lim)
@@ -22653,51 +22898,63 @@ static void RenderCaveVoxelPass(int x_lo, int x_hi)
                                         }
                                 }
 
-                                yc_lo = 0;
-                                yc_hi = vh;
-                                if (col_topdoor_wh[x] > wh && col_topdoor_y[x] > yc_lo)
-                                        yc_lo = col_topdoor_y[x];
-                                if (col_botdoor_wh[x] > wh && col_botdoor_y[x] < yc_hi)
-                                        yc_hi = col_botdoor_y[x];
-                                for (pc = 0; pc < orig_clip_cnt; pc++)
-                                {
-                                        if (col_clip[x][pc].wh > wh)
-                                        {
-                                                if (col_clip[x][pc].ytop > yc_lo)
-                                                        yc_lo = col_clip[x][pc].ytop;
-                                                if ((sp != CELL_SLOPE || col_clip[x][pc].wh >= slope_entry_wh) &&
-                                                    col_clip[x][pc].ybot < yc_hi)
-                                                        yc_hi = col_clip[x][pc].ybot;
-                                        }
-                                }
+                                int yc_lo = 0, yc_hi = vh;
+                                boolean have_yc = !has_any_clip;
+                                int fog_s = -1;
 
-                                fog_s = CalcFogShadeLevel(wh);
-                                if (fog_s < 0) fog_s = 0;
-
-                                /* Floor & stalagmites */
+                                /* Floor & stalagmites (24.8 sub-unit precision preserves smooth bilinear slopes in high-res) */
                                 if (allow_floor && (fz < cur_viewz || sp == CELL_SLOPE))
                                 {
+                                        int bi_max_d9 = (viewwidth >= 400 || opt_cave_depth >= 1) ? CAVE_FADE_D9 : 320;
                                         int y_f;
                                         int h_val = (sf_slot >= 0)
-                                                    ? ((d9 < 320) ? CaveSampleTexHBi(sf_slot, wx, wy) : (int)cave_tex_h[sf_slot][tidx])
+                                                    ? ((d9 < bi_max_d9) ? CaveSampleTexHBi(sf_slot, wx, wy) : (int)cave_tex_h[sf_slot][tidx])
                                                     : (int)cave_h_floor[hidx];
-                                        hf = (int)(((long)h_val * (long)eff_max_hf * atten_f) >> 16);
-                                        y_f = hy - (int)(((long)(fz + hf - cur_viewz) * (long)wh) >> 8);
+                                        long hf_fp8 = ((long)h_val * (long)eff_max_hf * atten_f) >> 8;
+                                        hf = (int)(hf_fp8 >> 8);
+                                        y_f = hy - (int)(((((long)(fz - cur_viewz) << 8) + hf_fp8) * (long)wh) >> 16);
                                         if (y_f < y_floor_lim)
                                         {
                                                 int ys = (y_f < y_ceil_lim) ? y_ceil_lim : y_f;
                                                 if (hf >= 0)
                                                 {
-                                                        int ds = (ys < yc_lo) ? yc_lo : ys;
-                                                        int de = (y_floor_lim > yc_hi) ? yc_hi : y_floor_lim;
+                                                        int ds, de;
+                                                        if (!have_yc)
+                                                        {
+                                                                if (col_topdoor_wh[x] > wh && col_topdoor_y[x] > yc_lo)
+                                                                        yc_lo = col_topdoor_y[x];
+                                                                if (col_botdoor_wh[x] > wh && col_botdoor_y[x] < yc_hi)
+                                                                        yc_hi = col_botdoor_y[x];
+                                                                for (pc = 0; pc < orig_clip_cnt; pc++)
+                                                                {
+                                                                        if (col_clip[x][pc].wh > wh)
+                                                                        {
+                                                                                if (col_clip[x][pc].ytop > yc_lo)
+                                                                                        yc_lo = col_clip[x][pc].ytop;
+                                                                                if ((sp != CELL_SLOPE || col_clip[x][pc].wh >= slope_entry_wh) &&
+                                                                                    col_clip[x][pc].ybot < yc_hi)
+                                                                                        yc_hi = col_clip[x][pc].ybot;
+                                                                        }
+                                                                }
+                                                                have_yc = true;
+                                                        }
+                                                        ds = (ys < yc_lo) ? yc_lo : ys;
+                                                        de = (y_floor_lim > yc_hi) ? yc_hi : y_floor_lim;
                                                         if (ds < de)
                                                         {
-                                                                int sh_off = (sf_slot >= 0) ? (int)cave_tex_sh[sf_slot][tidx] : (int)cave_sh_floor[hidx];
-                                                                int sh = fog_s + sh_off;
+                                                                int idx256 = (((int)((wx >> 8) & 255)) << 8) | (int)((wy >> 8) & 255);
+                                                                int sh_off = (sf_slot >= 0) ? (int)cave_tex_sh[sf_slot][idx256] : (int)cave_sh_floor[hidx];
+                                                                int sh;
                                                                 int boost_f = 0, sh_f = -1;
                                                                 long sx64 = wx >> 10, sy64 = wy >> 10;
                                                                 byte *lt_top;
                                                                 byte col;
+                                                                if (fog_s < 0)
+                                                                {
+                                                                        fog_s = CalcFogShadeLevel(wh);
+                                                                        if (fog_s < 0) fog_s = 0;
+                                                                }
+                                                                sh = fog_s + sh_off;
                                                                 if (sh < 0) sh = 0; else if (sh > 7) sh = 7;
                                                                 if (c_has_light)
                                                                         boost_f = EvalPointLightBoost(sx64, sy64, (long)(fz + hf), tx, ty);
@@ -22712,7 +22969,7 @@ static void RenderCaveVoxelPass(int x_lo, int x_hi)
                                                                 if (opt_notex)
                                                                         col = 0x15;
                                                                 else
-                                                                        col = Pages[((long)fpic << 12) + tidx];
+                                                                        col = (sf_slot >= 0) ? cave_tex_col[sf_slot][idx256] : Pages[((long)fpic << 12) + tidx];
                                                                 CaveWriteColSpan(x, ds, de, wh, col, lt_top, sh_f, orig_socc_cnt);
                                                                 {
                                                                         boolean f_blk = false;
@@ -22760,30 +23017,59 @@ static void RenderCaveVoxelPass(int x_lo, int x_hi)
                                         }
                                 }
 
-                                /* Ceiling & stalactites */
+                                /* Ceiling & stalactites (24.8 sub-unit precision preserves smooth bilinear slopes in high-res) */
                                 if (allow_ceil && cz > cur_viewz)
                                 {
+                                        int bi_max_d9 = (viewwidth >= 400 || opt_cave_depth >= 1) ? CAVE_FADE_D9 : 320;
                                         int y_c;
                                         int h_val = (sc_slot >= 0)
-                                                    ? ((d9 < 320) ? CaveSampleTexHBi(sc_slot, wx, wy) : (int)cave_tex_h[sc_slot][tidx])
+                                                    ? ((d9 < bi_max_d9) ? CaveSampleTexHBi(sc_slot, wx, wy) : (int)cave_tex_h[sc_slot][tidx])
                                                     : (int)cave_h_ceil[hidx];
-                                        hc = (int)(((long)h_val * (long)eff_max_hc * atten_c) >> 16);
-                                        y_c = hy - (int)(((long)(cz - hc - cur_viewz) * (long)wh) >> 8);
+                                        long hc_fp8 = ((long)h_val * (long)eff_max_hc * atten_c) >> 8;
+                                        hc = (int)(hc_fp8 >> 8);
+                                        y_c = hy - (int)(((((long)(cz - cur_viewz) << 8) - hc_fp8) * (long)wh) >> 16);
                                         if (y_c >= y_ceil_lim)
                                         {
                                                 int ye = (y_c >= y_floor_lim) ? (y_floor_lim - 1) : y_c;
                                                 if (hc >= 0)
                                                 {
-                                                        int ds = (y_ceil_lim < yc_lo) ? yc_lo : y_ceil_lim;
-                                                        int de = ((ye + 1) > yc_hi) ? yc_hi : (ye + 1);
+                                                        int ds, de;
+                                                        if (!have_yc)
+                                                        {
+                                                                if (col_topdoor_wh[x] > wh && col_topdoor_y[x] > yc_lo)
+                                                                        yc_lo = col_topdoor_y[x];
+                                                                if (col_botdoor_wh[x] > wh && col_botdoor_y[x] < yc_hi)
+                                                                        yc_hi = col_botdoor_y[x];
+                                                                for (pc = 0; pc < orig_clip_cnt; pc++)
+                                                                {
+                                                                        if (col_clip[x][pc].wh > wh)
+                                                                        {
+                                                                                if (col_clip[x][pc].ytop > yc_lo)
+                                                                                        yc_lo = col_clip[x][pc].ytop;
+                                                                                if ((sp != CELL_SLOPE || col_clip[x][pc].wh >= slope_entry_wh) &&
+                                                                                    col_clip[x][pc].ybot < yc_hi)
+                                                                                        yc_hi = col_clip[x][pc].ybot;
+                                                                        }
+                                                                }
+                                                                have_yc = true;
+                                                        }
+                                                        ds = (y_ceil_lim < yc_lo) ? yc_lo : y_ceil_lim;
+                                                        de = ((ye + 1) > yc_hi) ? yc_hi : (ye + 1);
                                                         if (ds < de)
                                                         {
-                                                                int sh_off = (sc_slot >= 0) ? (int)cave_tex_sh[sc_slot][tidx] : (int)cave_sh_ceil[hidx];
-                                                                int sh = fog_s + sh_off;
+                                                                int idx256 = (((int)((wx >> 8) & 255)) << 8) | (int)((wy >> 8) & 255);
+                                                                int sh_off = (sc_slot >= 0) ? (int)cave_tex_sh[sc_slot][idx256] : (int)cave_sh_ceil[hidx];
+                                                                int sh;
                                                                 int boost_c = 0, sh_c = -1;
                                                                 long sx64 = wx >> 10, sy64 = wy >> 10;
                                                                 byte *lt_top;
                                                                 byte col;
+                                                                if (fog_s < 0)
+                                                                {
+                                                                        fog_s = CalcFogShadeLevel(wh);
+                                                                        if (fog_s < 0) fog_s = 0;
+                                                                }
+                                                                sh = fog_s + sh_off;
                                                                 if (sh < 0) sh = 0; else if (sh > 7) sh = 7;
                                                                 if (c_has_light)
                                                                         boost_c = EvalPointLightBoost(sx64, sy64, (long)(cz - hc), tx, ty);
@@ -22796,7 +23082,7 @@ static void RenderCaveVoxelPass(int x_lo, int x_hi)
                                                                 if (opt_notex)
                                                                         col = 0x13;
                                                                 else
-                                                                        col = Pages[((long)cpic << 12) + tidx];
+                                                                        col = (sc_slot >= 0) ? cave_tex_col[sc_slot][idx256] : Pages[((long)cpic << 12) + tidx];
                                                                 CaveWriteColSpan(x, ds, de, wh, col, lt_top, sh_c, orig_socc_cnt);
                                                                 {
                                                                         boolean c_blk = false;
@@ -22855,20 +23141,31 @@ static void RenderCaveVoxelPass(int x_lo, int x_hi)
                         CaveSubtractFloorInterval(x, run_f_y0, run_f_y1, vh);
                 if (run_c_y1 >= run_c_y0)
                         CaveSubtractCeilInterval(x, run_c_y0, run_c_y1);
-                if (do_pair && !crossed_edge && !f_split && !c_split)
+                if (h_span > 1 && !crossed_edge && !f_split && !c_split)
                 {
-                        int yy;
+                        int yy, dx;
                         byte *vp = vbuf + x;
-                        for (yy = 0; yy < y_ceil_lim; yy++, vp += 320)
-                                vp[1] = vp[0];
-                        vp = vbuf + y_floor_lim * 320 + x;
-                        for (yy = y_floor_lim; yy < vh; yy++, vp += 320)
-                                vp[1] = vp[0];
-                        if (run_f_y1 >= run_f_y0)
-                                CaveSubtractFloorInterval(x + 1, run_f_y0, run_f_y1, vh);
-                        if (run_c_y1 >= run_c_y0)
-                                CaveSubtractCeilInterval(x + 1, run_c_y0, run_c_y1);
-                        x += 2;
+                        for (yy = 0; yy < y_ceil_lim; yy++, vp += draw_stride)
+                        {
+                                byte cv = vp[0];
+                                for (dx = 1; dx < h_span; dx++)
+                                        vp[dx] = cv;
+                        }
+                        vp = vbuf + y_floor_lim * draw_stride + x;
+                        for (yy = y_floor_lim; yy < vh; yy++, vp += draw_stride)
+                        {
+                                byte cv = vp[0];
+                                for (dx = 1; dx < h_span; dx++)
+                                        vp[dx] = cv;
+                        }
+                        for (dx = 1; dx < h_span; dx++)
+                        {
+                                if (run_f_y1 >= run_f_y0)
+                                        CaveSubtractFloorInterval(x + dx, run_f_y0, run_f_y1, vh);
+                                if (run_c_y1 >= run_c_y0)
+                                        CaveSubtractCeilInterval(x + dx, run_c_y0, run_c_y1);
+                        }
+                        x += h_span;
                 }
                 else
                 {
@@ -23513,18 +23810,84 @@ void WallRefresh (void)
 
 void    ThreeDRefresh (void)
 {
-        unsigned long frame_t0 = 0;
+        boolean hr_active = (vl_active_mode != VID_MODE13_320X200 && automap_mode != 3);
+        int hr_w = 320, hr_h = 160, hr_xdup = 1, hr_par = 1, hr_hud_h = 40;
+        byte *sv_vbuf = vbuf;
+        int sv_sofs = screenofs;
+        int sv_vw = viewwidth, sv_vh = viewheight, sv_cx = centerx;
+        long sv_sc = scale, sv_hn = heightnumerator;
+        int sv_mh = minheightdiv;
+        unsigned sv_sd = draw_stride;
+        short sv_pitch = player_pitch, sv_apitch = cam_auto_pitch;
+        static int hr_c_w = 0, hr_c_h = 0, hr_c_par = 0;
+        static long hr_scale = 0, hr_hn = 0;
+        static int hr_mh = 1;
+        static short hr_pxang[MAXVIEWWIDTH];
+        static short lr_pxang[320];
+        static boolean hr_saved_lr = false;
         {
         PROF_SCOPE(PROF_THREED);
-        if (!no_fpu)
-                frame_t0 = fps_rdtsc();
 //
 // clear out the traced array
 //
         memset(spotvis,0,maparea);
         spotvis[player->tilex][player->tiley] = 1;       // Detect all sprites over player fix
 
-        vbuf+=screenofs;
+        if (hr_active)
+        {
+                VL_GetHResDims(vl_active_mode, opt_vid_dbl, &hr_w, &hr_h, &hr_xdup, &hr_par, &hr_hud_h);
+                if (hr_w > MAXVIEWWIDTH) hr_w = MAXVIEWWIDTH;
+                if (hr_h > MAXSCANLINES) hr_h = MAXSCANLINES;
+                if (!hr_saved_lr)
+                {
+                        int k, n = (sv_vw < 320) ? sv_vw : 320;
+                        for (k = 0; k < n; k++)
+                                lr_pxang[k] = pixelangle[k];
+                        hr_saved_lr = true;
+                }
+                if (hr_c_w != hr_w || hr_c_h != hr_h || hr_c_par != hr_par)
+                {
+                        int i, halfview = hr_w / 2;
+                        double facedist = (double)(0x5700L + MINDIST);
+                        double viewglobal = (double)0x10000L;
+                        double hr_radtoint = (double)FINEANGLES / (2.0 * 3.14159265358979323846);
+                        hr_scale = (long)((double)halfview * facedist / (viewglobal * 0.5));
+                        hr_hn = ((TILEGLOBAL * hr_scale) >> 6) * (long)hr_par;
+                        hr_mh = (int)(hr_hn / 0x7fffL) + 1;
+                        if (hr_mh < 1) hr_mh = 1;
+                        for (i = 0; i < halfview; i++)
+                        {
+                                double tang = (double)i * viewglobal / (double)hr_w / facedist;
+                                short intang = (short)(atan(tang) * hr_radtoint);
+                                hr_pxang[halfview - 1 - i] = intang;
+                                hr_pxang[halfview + i] = (short)(-intang);
+                        }
+                        hr_c_w = hr_w;
+                        hr_c_h = hr_h;
+                        hr_c_par = hr_par;
+                }
+                vbuf = hres_buf;
+                screenofs = 0;
+                draw_stride = (unsigned)hr_w;
+                viewwidth = hr_w;
+                viewheight = hr_h;
+                centerx = hr_w / 2 - 1;
+                scale = hr_scale;
+                heightnumerator = hr_hn;
+                minheightdiv = hr_mh;
+                cur_hr_par = hr_par;
+                if (sv_vh > 0)
+                {
+                        player_pitch = (short)((long)sv_pitch * (long)hr_h / (long)sv_vh);
+                        cam_auto_pitch = (short)((long)sv_apitch * (long)hr_h / (long)sv_vh);
+                }
+                memcpy(pixelangle, hr_pxang, (size_t)hr_w * sizeof(short));
+        }
+        else
+        {
+                draw_stride = 320;
+                vbuf += screenofs;
+        }
 
         UpdateHorizY ();
 
@@ -23563,10 +23926,11 @@ void    ThreeDRefresh (void)
                 }
                 else
                 {
+                        static int pano_fade_step = 0;
                         boolean pano_used = false;
                         PanoReset();
                         viewangle = player->angle;
-                        if (opt_pano && !fizzlein && !pwallstate && !PanoAnyDoorMoving() &&
+                        if (!hr_active && opt_pano && !fizzlein && !pwallstate && !PanoAnyDoorMoving() &&
                             cam_blend == 0 &&
                             horiz_y == pano_hy &&
                             player->x == pano_px && player->y == pano_py && player_eye_z == pano_vz)
@@ -23574,6 +23938,7 @@ void    ThreeDRefresh (void)
                                 if (viewangle != pano_va)
                                 {
                                         pano_idle_tics = 0;
+                                        pano_fade_step = 0;
                                         if (pano_count == 0)
                                         {
                                                 RenderPanoSlice(0, viewwidth - 1);
@@ -23614,10 +23979,10 @@ void    ThreeDRefresh (void)
                                         pano_va = viewangle;
                                         pano_used = true;
                                 }
-                                else if (pano_dirty_exact && pano_idle_tics < 7)
+                                else if (pano_dirty_exact && pano_count > 0)
                                 {
                                         pano_idle_tics += tics;
-                                        if (pano_idle_tics < 7 && pano_count > 0)
+                                        if (pano_idle_tics < 10 && pano_fade_step == 0)
                                         {
                                                 midangle = viewangle*(FINEANGLES/ANGLES);
                                                 viewsin = sintable[viewangle];
@@ -23631,8 +23996,67 @@ void    ThreeDRefresh (void)
                                                 PanoShowRange(0, viewwidth);
                                                 pano_used = true;
                                         }
+                                        else if (viewwidth <= 320 && viewheight <= 200)
+                                        {
+                                                /* Reuse idle pano_tall_buf for two 320x200 snapshots (old pano
+                                                 * vs fresh render) and dissolve smoothly over 8 frames via 4x4 Bayer
+                                                 * so lighting transitions settle gently after stopping rotation. */
+                                                static const byte bayer4[4][4] = {
+                                                        {  0,  8,  2, 10 },
+                                                        { 12,  4, 14,  6 },
+                                                        {  3, 11,  1,  9 },
+                                                        { 15,  7, 13,  5 }
+                                                };
+                                                byte *old_buf = pano_tall_buf;
+                                                byte *new_buf = pano_tall_buf + 64000;
+                                                int yy, xx;
+                                                if (pano_fade_step == 0)
+                                                {
+                                                        midangle = viewangle*(FINEANGLES/ANGLES);
+                                                        viewsin = sintable[viewangle];
+                                                        viewcos = costable[viewangle];
+                                                        viewx = player->x;
+                                                        viewy = player->y;
+                                                        focaltx = (short)(viewx>>TILESHIFT);
+                                                        focalty = (short)(viewy>>TILESHIFT);
+                                                        viewtx = (short)(player->x>>TILESHIFT);
+                                                        viewty = (short)(player->y>>TILESHIFT);
+                                                        PanoShowRange(0, viewwidth);
+                                                        for (yy = 0; yy < viewheight; yy++)
+                                                                memcpy(old_buf + yy * viewwidth, vbuf + yy * draw_stride, (size_t)viewwidth);
+                                                        if (!opt_floors)
+                                                                VGAClearScreen ();
+                                                        WallRefresh ();
+                                                        for (yy = 0; yy < viewheight; yy++)
+                                                                memcpy(new_buf + yy * viewwidth, vbuf + yy * draw_stride, (size_t)viewwidth);
+                                                        pano_fade_step = 1;
+                                                }
+                                                else
+                                                {
+                                                        int thr = pano_fade_step << 1;
+                                                        for (yy = 0; yy < viewheight; yy++)
+                                                        {
+                                                                byte *dst = vbuf + yy * draw_stride;
+                                                                const byte *so = old_buf + yy * viewwidth;
+                                                                const byte *sn = new_buf + yy * viewwidth;
+                                                                const byte *br = bayer4[yy & 3];
+                                                                for (xx = 0; xx < viewwidth; xx++)
+                                                                        dst[xx] = (br[xx & 3] < thr) ? sn[xx] : so[xx];
+                                                        }
+                                                        PanoRestoreOccRange(0, viewwidth);
+                                                        pano_fade_step++;
+                                                }
+                                                pano_used = true;
+                                                if (pano_fade_step >= 8)
+                                                {
+                                                        pano_fade_step = 0;
+                                                        pano_dirty_exact = false;
+                                                        pano_count = 0;
+                                                }
+                                        }
                                         else
                                         {
+                                                pano_fade_step = 0;
                                                 pano_dirty_exact = false;
                                                 pano_count = 0;
                                         }
@@ -23640,6 +24064,7 @@ void    ThreeDRefresh (void)
                         }
                         else
                         {
+                                pano_fade_step = 0;
                                 pano_count = 0;
                                 pano_dirty_exact = false;
                                 pano_idle_tics = 0;
@@ -23664,7 +24089,7 @@ void    ThreeDRefresh (void)
                         DrawScaleds();                  // draw scaled stuff
                         DrawPlayerWeapon ();    // draw player's hands
 
-                        if (automap_mode == 2)
+                        if (automap_mode == 2 && !hr_active)
                                 Automap_DrawOverlay ();
                 }
                 am_m3_prev = automap_mode;
@@ -23674,80 +24099,77 @@ void    ThreeDRefresh (void)
 // show screen and time last cycle
 //
 
+        if (hr_active)
+        {
+                vbuf = sv_vbuf;
+                screenofs = sv_sofs;
+                viewwidth = sv_vw;
+                viewheight = sv_vh;
+                centerx = sv_cx;
+                scale = sv_sc;
+                heightnumerator = sv_hn;
+                minheightdiv = sv_mh;
+                draw_stride = sv_sd;
+                cur_hr_par = 1;
+                player_pitch = sv_pitch;
+                cam_auto_pitch = sv_apitch;
+                if (hr_saved_lr)
+                        memcpy(pixelangle, lr_pxang, (size_t)((sv_vw < 320) ? sv_vw : 320) * sizeof(short));
+        }
+
         if (fizzlein)
         {
-                FizzleFade(screenofs,screenofs,viewwidth,viewheight,20,false);
-                fizzlein = false;
+                if (hr_active)
+                {
+                        VL_PresentHRes(hr_w, hr_h, hr_xdup, hr_hud_h);
+                        fizzlein = false;
+                }
+                else
+                {
+                        FizzleFade(screenofs,screenofs,viewwidth,viewheight,20,false);
+                        fizzlein = false;
+                        vbuf-=screenofs;
+                }
 
                 lasttimecount = TimeCount = 0;          // don't make a big tic count
                 real_frame_tics = 1;
                 fps_frames = 0;
                 fps_time = 0;
-                fps_tsc_init = false;
-                fps_render_cyc = 0;
-                vbuf-=screenofs;
+                fps_win_init = false;
                 if (automap_mode == 1)
                         Automap_DrawHUD ();
         }
         else
         {
-                vbuf-=screenofs;
+                if (!hr_active)
+                        vbuf-=screenofs;
                 if (automap_mode == 1)
                         Automap_DrawHUD ();
 #ifndef REMDEBUG
                 if (fpscounter)
                 {
                         boolean fps_redraw = vl_hud_dirty;
-                        if (!no_fpu)
+                        unsigned long now_tc = TimeCount;
+                        if (!fps_win_init || now_tc < fps_win_tc)
                         {
-                                unsigned long now_tsc = fps_rdtsc();
-                                unsigned long now_tc = TimeCount;
-                                if (!fps_tsc_init || now_tc < fps_win_tc)
-                                {
-                                        fps_win_tsc = now_tsc;
-                                        fps_win_tc = now_tc;
-                                        fps_render_cyc = 0;
-                                        fps_frames = 0;
-                                        fps_tsc_init = true;
-                                }
-                                else
-                                {
-                                        unsigned long win_tics = now_tc - fps_win_tc;
-                                        fps_render_cyc += (now_tsc - frame_t0);
-                                        fps_frames++;
-                                        if (win_tics >= 35UL)
-                                        {
-                                                unsigned long wall_dt = now_tsc - fps_win_tsc;
-                                                if (wall_dt > 0UL && fps_render_cyc > 0UL)
-                                                {
-                                                        double cyc_per_sec = ((double)wall_dt * 70.0) / (double)win_tics;
-                                                        double avg_cyc = (double)fps_render_cyc / (double)fps_frames;
-                                                        fps = (avg_cyc > 1.0) ? (int)(cyc_per_sec / avg_cyc + 0.5) : 999;
-                                                        fps_ms = (cyc_per_sec > 1.0) ? (int)(1000.0 * avg_cyc / cyc_per_sec + 0.5) : 0;
-                                                        if (fps < 1) fps = 1;
-                                                        if (fps > 9999) fps = 9999;
-                                                }
-                                                fps_win_tsc = now_tsc;
-                                                fps_win_tc = now_tc;
-                                                fps_render_cyc = 0;
-                                                fps_frames = 0;
-                                                fps_redraw = true;
-                                        }
-                                }
+                                fps_win_tc = now_tc;
+                                fps_frames = 0;
+                                fps_win_init = true;
                         }
                         else
                         {
+                                unsigned long win_tics = now_tc - fps_win_tc;
                                 fps_frames++;
-                                fps_time += (int)real_frame_tics;
-
-                                if (fps_time >= 35)
+                                if (win_tics >= 35UL)
                                 {
-                                        long ms_avg = ((long)fps_time * 1000L) / ((long)fps_frames * 70L);
-                                        fps = (int)(((long)fps_frames * 70L + ((long)fps_time >> 1)) / (long)fps_time);
+                                        unsigned long num_ms = win_tics * 1000UL;
+                                        unsigned long denom = (unsigned long)fps_frames * 70UL;
+                                        fps = (int)(((unsigned long)fps_frames * 70UL + (win_tics >> 1)) / win_tics);
+                                        fps_ms = (int)((num_ms + (denom >> 1)) / denom);
                                         if (fps < 1) fps = 1;
-                                        fps_ms = (int)ms_avg;
+                                        if (fps > 9999) fps = 9999;
+                                        fps_win_tc = now_tc;
                                         fps_frames = 0;
-                                        fps_time = 0;
                                         fps_redraw = true;
                                 }
                         }
@@ -23763,12 +24185,16 @@ void    ThreeDRefresh (void)
                                 US_PrintSigned(fps_ms);
                                 US_Print("ms");
                                 vl_hud_dirty = was_dirty;
-                                if (!was_dirty)
+                                if (!was_dirty && !hr_active)
                                         VL_PresentRect(2, 189, 96, 10);
                         }
                 }
 #endif
-                if (vl_hud_dirty)
+                if (hr_active)
+                {
+                        VL_PresentHRes(hr_w, hr_h, hr_xdup, hr_hud_h);
+                }
+                else if (vl_hud_dirty)
                         VL_PresentScreen();
                 else
                 {
