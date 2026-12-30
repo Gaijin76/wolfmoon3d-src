@@ -1232,6 +1232,7 @@ extern  int             opt_floor_mode;
 extern  boolean         opt_subfloors;
 extern  boolean         opt_shadows;
 extern  int             opt_shadow_diffuse;
+extern  int             opt_sh_blur;
 extern  boolean         opt_lights;
 extern  int             opt_notex;
 extern  boolean         opt_mouselook;
@@ -1245,6 +1246,9 @@ extern  int             opt_cave_depth;
 extern  int             opt_cave_hres;
 extern  boolean         dbg_half_cols;
 extern  boolean         dbg_pano_cols;
+extern  boolean         dbg_sr_strips;
+extern  boolean         dbg_sr_slow_req;
+void    SR_ShowLegendScreen (void);
 #define EXP_FLOOR       0x01
 #define EXP_N           0x02
 #define EXP_E           0x04

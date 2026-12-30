@@ -56,10 +56,11 @@ CP_iteminfo
         SndItems={SM_X,SM_Y1,12,0,52},
         LSItems={LSM_X,LSM_Y,10,0,24},
         CtlItems={CTL_X,CTL_Y,6,-1,56},
-        GfxItems={CTL_X,CTL_Y-16,9,0,56},
+        GfxItems={CTL_X,CTL_Y-28,10,0,56},
         WorldItems={CTL_X,CTL_Y-6,6,0,56},
-        LightItems={CTL_X,CTL_Y,5,0,56},
+        LightItems={CTL_X,CTL_Y-6,6,0,56},
         CaveItems={CTL_X,CTL_Y,4,0,56},
+        DebugItems={CTL_X,CTL_Y,5,0,56},
         CusItems={8,CST_Y+13*2,9,-1,0},
         NewEitems={NE_X,NE_Y,11,0,88},
         NewItems={NM_X,NM_Y,4,2,24};
@@ -2295,19 +2296,20 @@ CP_itemtype LightMenu[] =
         {1, "Room Light",      0},
         {1, "Lights",          0},
         {1, "Shadows",         0},
-        {1, "SoftShd:Low",     0}
+        {1, "SoftShd:Low",     0},
+        {1, "ShBlur:Mask",     0}
 };
 
 void DrawLightMenu(void)
 {
         int x, y;
-        int ly = CTL_Y;
+        int ly = CTL_Y - 6;
         int step = 13;
 
         ClearMScreen();
         DrawStripes(10);
         VWB_DrawPic(112, 184, C_MOUSELBACKPIC);
-        DrawWindow(CTL_X - 8, ly - 5, CTL_W, 5 * step + 12, BKGDCOLOR);
+        DrawWindow(CTL_X - 8, ly - 5, CTL_W, 6 * step + 12, BKGDCOLOR);
 
         WindowX = 0;
         WindowW = 320;
@@ -2319,6 +2321,13 @@ void DrawLightMenu(void)
                 strcpy(LightMenu[4].string, "SoftShd:Low");
         else
                 strcpy(LightMenu[4].string, "SoftShd:Off");
+
+        if (opt_sh_blur >= 2)
+                strcpy(LightMenu[5].string, "ShBlur:Alpha");
+        else if (opt_sh_blur == 1)
+                strcpy(LightMenu[5].string, "ShBlur:Mask");
+        else
+                strcpy(LightMenu[5].string, "ShBlur:Off");
 
         DrawMenu(&LightItems, &LightMenu[0]);
 
@@ -2333,6 +2342,8 @@ void DrawLightMenu(void)
         VWB_DrawPic(x, y, opt_shadows ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
         y = ly + 3 + step * 4;
         VWB_DrawPic(x, y, opt_shadow_diffuse ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+        y = ly + 3 + step * 5;
+        VWB_DrawPic(x, y, opt_sh_blur ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
 
         DrawMenuGun(&LightItems);
         VW_UpdateScreen();
@@ -2376,6 +2387,98 @@ int CP_LightsMenu(void)
                                 DrawLightMenu();
                                 ShootSnd();
                                 break;
+                        case 5:
+                                opt_sh_blur = (opt_sh_blur + 1) % 3;
+                                DrawLightMenu();
+                                ShootSnd();
+                                break;
+                }
+        } while (which >= 0);
+
+        MenuFadeOut();
+        return 0;
+}
+
+CP_itemtype DebugMenu[] =
+{
+        {1, "SR Strips",       0},
+        {1, "Half Cols Dbg",   0},
+        {1, "Pano Cols Dbg",   0},
+        {1, "SR Legend",       0},
+        {1, "SlowMo (L)",      0}
+};
+
+void DrawDebugMenu(void)
+{
+        int x, y;
+        int dy = CTL_Y;
+        int step = 13;
+
+        ClearMScreen();
+        DrawStripes(10);
+        VWB_DrawPic(112, 184, C_MOUSELBACKPIC);
+        DrawWindow(CTL_X - 8, dy - 5, CTL_W, 5 * step + 12, BKGDCOLOR);
+
+        WindowX = 0;
+        WindowW = 320;
+        SETFONTCOLOR(TEXTCOLOR, BKGDCOLOR);
+
+        DrawMenu(&DebugItems, &DebugMenu[0]);
+
+        x = CTL_X + DebugItems.indent - 24;
+        y = dy + 3 + step * 0;
+        VWB_DrawPic(x, y, dbg_sr_strips ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+        y = dy + 3 + step * 1;
+        VWB_DrawPic(x, y, dbg_half_cols ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+        y = dy + 3 + step * 2;
+        VWB_DrawPic(x, y, dbg_pano_cols ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        DrawMenuGun(&DebugItems);
+        VW_UpdateScreen();
+}
+
+int CP_DebugMenu(void)
+{
+        int which;
+
+        DrawDebugMenu();
+        MenuFadeIn();
+        WaitKeyUp();
+
+        do
+        {
+                which = HandleMenu(&DebugItems, &DebugMenu[0], NULL);
+                switch (which)
+                {
+                        case 0:
+                                dbg_sr_strips = (boolean)!dbg_sr_strips;
+                                DrawDebugMenu();
+                                ShootSnd();
+                                break;
+                        case 1:
+                                dbg_half_cols = (boolean)!dbg_half_cols;
+                                DrawDebugMenu();
+                                ShootSnd();
+                                break;
+                        case 2:
+                                dbg_pano_cols = (boolean)!dbg_pano_cols;
+                                DrawDebugMenu();
+                                ShootSnd();
+                                break;
+                        case 3:
+                                SR_ShowLegendScreen();
+                                DrawDebugMenu();
+                                break;
+                        case 4:
+                                if (ingame)
+                                {
+                                        dbg_sr_slow_req = true;
+                                        StartGame = 1;
+                                        MenuFadeOut();
+                                        return 1;
+                                }
+                                ShootSnd();
+                                break;
                 }
         } while (which >= 0);
 
@@ -2393,19 +2496,20 @@ CP_itemtype GfxMenu[] =
         {1, "Pano Reuse",      0},
         {1, "World",           0},
         {1, "Lights",          0},
-        {1, "Cave Settings",   0}
+        {1, "Cave Settings",   0},
+        {1, "Debug / Analysis",0}
 };
 
 void DrawGfxMenu(void)
 {
         int x, y;
-        int gy = CTL_Y - 16;
+        int gy = CTL_Y - 28;
         int step = 13;
 
         ClearMScreen();
         DrawStripes(10);
         VWB_DrawPic(112, 184, C_MOUSELBACKPIC);
-        DrawWindow(CTL_X - 8, gy - 5, CTL_W, 9 * step + 10, BKGDCOLOR);
+        DrawWindow(CTL_X - 8, gy - 5, CTL_W, 10 * step + 10, BKGDCOLOR);
 
         WindowX = 0;
         WindowW = 320;
@@ -2421,6 +2525,17 @@ void DrawGfxMenu(void)
                 strcpy(GfxMenu[1].string, "Vid:13h 320x200");
 
         strcpy(GfxMenu[2].string, opt_vid_dbl ? "VidDbl:2xCol" : "VidDbl:Off");
+
+        if (opt_half_cols == 1)
+                strcpy(GfxMenu[4].string, "Half:Fixed");
+        else if (opt_half_cols == 2)
+                strcpy(GfxMenu[4].string, "Half:Turn");
+        else if (opt_half_cols == 3)
+                strcpy(GfxMenu[4].string, "Half:Walk");
+        else if (opt_half_cols >= 4)
+                strcpy(GfxMenu[4].string, "Half:Turn+Walk");
+        else
+                strcpy(GfxMenu[4].string, "Half:Off");
 
         DrawMenu(&GfxItems, &GfxMenu[0]);
 
@@ -2476,7 +2591,7 @@ int CP_Graphics(int)
                                 ShootSnd();
                                 break;
                         case 4:
-                                opt_half_cols = opt_half_cols ? 0 : 1;
+                                opt_half_cols = (opt_half_cols + 1) % 5;
                                 DrawGfxMenu();
                                 ShootSnd();
                                 break;
@@ -2500,6 +2615,13 @@ int CP_Graphics(int)
                         case 8:
                                 MenuFadeOut();
                                 CP_CaveMenu();
+                                DrawGfxMenu();
+                                MenuFadeIn();
+                                break;
+                        case 9:
+                                MenuFadeOut();
+                                if (CP_DebugMenu())
+                                        return 1;
                                 DrawGfxMenu();
                                 MenuFadeIn();
                                 break;

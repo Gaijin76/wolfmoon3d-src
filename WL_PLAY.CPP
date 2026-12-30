@@ -651,10 +651,12 @@ void CheckKeys (void)
                 static boolean prev_mlook_key = false;
                 static boolean prev_tp_key = false;
                 static boolean prev_am_key = false;
+                static boolean prev_slow_key = false;
                 boolean cur_notex_key = Keyboard[sc_T] && !Keyboard[sc_Tab] && !Keyboard[sc_Home];
                 boolean cur_mlook_key = Keyboard[sc_K] && !Keyboard[sc_Tab];
                 boolean cur_tp_key = Keyboard[sc_V] && !Keyboard[sc_Tab];
                 boolean cur_am_key = Keyboard[sc_M] && !Keyboard[sc_Tab] && !Keyboard[sc_L] && !Keyboard[sc_I];
+                boolean cur_slow_key = Keyboard[sc_L] && !Keyboard[sc_Tab] && !Keyboard[sc_M] && !Keyboard[sc_I];
                 if (cur_notex_key && !prev_notex_key)
                 {
                         if (dbg_pano_cols)
@@ -701,10 +703,13 @@ void CheckKeys (void)
                                         Mouse(MDelta);
                         }
                 }
+                if (cur_slow_key && !prev_slow_key)
+                        dbg_sr_slow_req = true;
                 prev_notex_key = cur_notex_key;
                 prev_mlook_key = cur_mlook_key;
                 prev_tp_key = cur_tp_key;
                 prev_am_key = cur_am_key;
+                prev_slow_key = cur_slow_key;
         }
         Automap_HandleInput();
 
