@@ -10023,9 +10023,14 @@ static void EnsurePass2SpecCatalog(void)
          }
          if(sp == CELL_BRIDGE)
             p2_skip_cell[tx][ty] = 2;
-         else if(!is_vq && eff_bot <= fz && eff_top >= cz &&
-                 !(th->flags & TH_ARCH_CUTOUT) &&
-                 !(th->flags2 & (TH2_HANGING | TH2_OFFSET32 | TH2_OFFSET64)))
+         else if((eff_bot <= fz && !(th->flags2 & TH2_HANGING) &&
+                  (sp == CELL_QUARTERCOL || sp == CELL_OPEN_PILLAR ||
+                   sp == CELL_QUARTERBOX || sp == CELL_SMALLBOX ||
+                   sp == CELL_CONCAVE32)) ||
+                 is_vq ||
+                 (eff_bot <= fz && eff_top >= cz &&
+                  !(th->flags & TH_ARCH_CUTOUT) &&
+                  !(th->flags2 & (TH2_HANGING | TH2_OFFSET32 | TH2_OFFSET64))))
             p2_skip_cell[tx][ty] = 1;
          else
             p2_skip_cell[tx][ty] = 3;
@@ -10072,11 +10077,6 @@ static boolean P2_ShouldSkipInPass1(int tx, int ty)
       GetOpenSpecialZSpan(tx, ty, fz, cz, &eb, &et, &is_vq);
       if(et <= eb)
          return false;
-      if(eb <= fz && !(th->flags2 & TH2_HANGING) &&
-         (th->special == CELL_QUARTERCOL || th->special == CELL_OPEN_PILLAR ||
-          th->special == CELL_QUARTERBOX || th->special == CELL_SMALLBOX ||
-          th->special == CELL_CONCAVE32))
-         return true;
       return ((eb <= fz || cur_viewz >= eb) && (et >= cz || is_vq || cur_viewz <= et));
    }
 }
@@ -10980,6 +10980,8 @@ static void RenderPass2OpenSpecials(void)
                                sp == CELL_QUARTERBOX || sp == CELL_SMALLBOX ||
                                sp == CELL_CONCAVE32));
       const byte *ftex = NULL;
+      byte qmask = tilefillet[tx][ty];
+      int max_iter = (!need_top_cap || sp == CELL_OPEN_PILLAR || (qmask & (qmask - 1)) == 0) ? 1 : 4;
       boolean marked_am = false;
       int x;
 
@@ -11024,7 +11026,7 @@ static void RenderPass2OpenSpecials(void)
          rdx = (double)ray_cos_fp[angl];
          rdy = -(double)ray_sin_fp[angl];
 
-         for(iter = 0; iter < (need_top_cap ? 4 : 1); iter++)
+         for(iter = 0; iter < max_iter; iter++)
          {
             if(!QuarterShapeRayTest(tx, ty, viewx, viewy, rdx, rdy, cur_tmin,
                                     &ox, &oy, &ex, &ey, &exit_t,
@@ -11230,25 +11232,28 @@ static void RenderPass2OpenSpecials(void)
 
          if(ftex != NULL)
          {
-            int wh_exit, y_cap_b, y_cap_f;
-            xintercept = ex; yintercept = ey;
-            wh_exit = CalcHeight();
-            if(wh_exit <= 0) wh_exit = wh;
-            y_cap_b = horiz_y - (int)(((long)(et - cur_viewz) * (long)wh_exit) / 256L);
-            y_cap_f = horiz_y - (int)(((long)(et - cur_viewz) * (long)wh) / 256L);
-            if(y_cap_b <= y_cap_f)
+            int y_cap_f = horiz_y - (int)(((long)(et - cur_viewz) * (long)wh) / 256L);
+            if(y_cap_f >= horiz_y)
             {
-               P2_DrawTopCapCol(x, y_cap_b, y_cap_f, ox, oy, ex, ey, wh, wh_exit, et, ftex, is_dark);
-               PushColSolidOcc(x, wh_exit, y_cap_b, y_cap_f + 1);
-               if(!marked_am)
+               int wh_exit, y_cap_b;
+               xintercept = ex; yintercept = ey;
+               wh_exit = CalcHeight();
+               if(wh_exit <= 0) wh_exit = wh;
+               y_cap_b = horiz_y - (int)(((long)(et - cur_viewz) * (long)wh_exit) / 256L);
+               if(y_cap_b < viewheight && y_cap_b <= y_cap_f)
                {
-                  AM_MarkExploredBits(tx, ty, EXP_FLOOR | EXP_FEATURE);
-                  marked_am = true;
+                  P2_DrawTopCapCol(x, y_cap_b, y_cap_f, ox, oy, ex, ey, wh, wh_exit, et, ftex, is_dark);
+                  PushColSolidOcc(x, wh_exit, y_cap_b, y_cap_f + 1);
+                  if(!marked_am)
+                  {
+                     AM_MarkExploredBits(tx, ty, EXP_FLOOR | EXP_FEATURE);
+                     marked_am = true;
+                  }
                }
             }
          }
 
-         if(!need_top_cap)
+         if(iter + 1 >= max_iter)
             break;
          cur_tmin = exit_t + 1e-4;
          }
@@ -15563,14 +15568,29 @@ static void BuildPlaneRowLUT(void)
         plane_lut_opt = opt_planes;
 }
 
+static double inv_dy_lut[MAXSCANLINES];
+static boolean inv_dy_lut_built = false;
+
+static void BuildInvDyLUT(void)
+{
+        int d;
+        inv_dy_lut[0] = 0.0;
+        for (d = 1; d < MAXSCANLINES; d++)
+                inv_dy_lut[d] = 1.0 / (double)d;
+        inv_dy_lut_built = true;
+}
+
 static void P2_DrawBridgeUndersideCol(int x, int y0, int y1,
                                       long ox, long oy, long ex, long ey,
                                       int wh, int wh_exit, short eff_bot,
                                       const byte *utex, boolean is_dark)
 {
         int dz = (int)(eff_bot - cur_viewz);
-        double inv_w0, inv_w1, inv_dw;
-        int y, y_end;
+        double inv_w0, inv_w1, inv_dw, inv_dw_r, inv_dz_256, c0, c1, dx_w, dy_w;
+        int y, y_end, k, socc_n, so_cnt = 0;
+        short so_y0[MAX_COL_SOCC], so_y1[MAX_COL_SOCC];
+        double so_wh[MAX_COL_SOCC];
+        long step_eq, dy_eq_fp;
         byte *dst;
 
         if (dz <= 0 || wh <= 0 || wh_exit <= 0)
@@ -15580,17 +15600,39 @@ static void P2_DrawBridgeUndersideCol(int x, int y0, int y1,
         if (y1 > y_end) y1 = y_end;
         if (y0 > y1)
                 return;
+        if (!inv_dy_lut_built)
+                BuildInvDyLUT();
         inv_w0 = 1.0 / (double)wh;
         inv_w1 = 1.0 / (double)wh_exit;
         inv_dw = inv_w1 - inv_w0;
         if (inv_dw > -1e-9 && inv_dw < 1e-9)
                 inv_dw = (inv_dw < 0.0) ? -1e-9 : 1e-9;
+        inv_dw_r = 1.0 / inv_dw;
+        inv_dz_256 = 256.0 / (double)dz;
+        c0 = -inv_w0 * inv_dw_r;
+        c1 = ((double)dz * (1.0 / 256.0)) * inv_dw_r;
+        dx_w = (double)(ex - ox);
+        dy_w = (double)(ey - oy);
+        step_eq = (32L << 16) / (long)dz;
+        dy_eq_fp = (long)(horiz_y - 1 - y0) * step_eq;
+
+        socc_n = col_socc_cnt[x];
+        for (k = 0; k < socc_n; k++)
+        {
+                if (col_socc[x][k].ybot > y0 && col_socc[x][k].ytop <= y1)
+                {
+                        so_y0[so_cnt] = col_socc[x][k].ytop;
+                        so_y1[so_cnt] = col_socc[x][k].ybot;
+                        so_wh[so_cnt] = (double)col_socc[x][k].wh;
+                        so_cnt++;
+                }
+        }
 
         dst = vbuf + (unsigned)y0 * draw_stride + x;
-        for (y = y0; y <= y1; y++, dst += draw_stride)
+        for (y = y0; y <= y1; y++, dst += draw_stride, dy_eq_fp -= step_eq)
         {
                 int dy = horiz_y - y;
-                int dy_eq, k, socc_n = col_socc_cnt[x];
+                int dy_eq;
                 double wh_y, t;
                 long wx, wy;
                 byte raw;
@@ -15598,25 +15640,29 @@ static void P2_DrawBridgeUndersideCol(int x, int y0, int y1,
                 boolean occ = false;
                 if (dy <= 0)
                         break;
-                wh_y = ((double)dy * 256.0) / (double)dz;
-                for (k = 0; k < socc_n; k++)
-                {
-                        if (y >= col_socc[x][k].ytop && y < col_socc[x][k].ybot &&
-                            (double)col_socc[x][k].wh > wh_y)
-                        {
-                                occ = true;
-                                break;
-                        }
-                }
-                if (occ)
+                if (dy >= MAXSCANLINES)
                         continue;
-                t = ((1.0 / wh_y) - inv_w0) / inv_dw;
+                if (so_cnt > 0)
+                {
+                        wh_y = (double)dy * inv_dz_256;
+                        for (k = 0; k < so_cnt; k++)
+                        {
+                                if (y >= so_y0[k] && y < so_y1[k] && so_wh[k] > wh_y)
+                                {
+                                        occ = true;
+                                        break;
+                                }
+                        }
+                        if (occ)
+                                continue;
+                }
+                t = c0 + c1 * inv_dy_lut[dy];
                 if (t < 0.0) t = 0.0;
                 else if (t > 1.0) t = 1.0;
-                wx = ox + (long)((double)(ex - ox) * t);
-                wy = oy + (long)((double)(ey - oy) * t);
+                wx = ox + (long)(dx_w * t);
+                wy = oy + (long)(dy_w * t);
                 raw = utex[(((wx >> 10) & 63) << 6) | ((wy >> 10) & 63)];
-                dy_eq = ((horiz_y - 1 - y) * 32) / dz;
+                dy_eq = (int)(dy_eq_fp >> 16);
                 if (dy_eq < 0) dy_eq = 0;
                 else if (dy_eq >= viewheight) dy_eq = viewheight - 1;
                 lut = is_dark ? eq_ceil_dark[dy_eq] : eq_ceil_lit[dy_eq];
@@ -15632,8 +15678,14 @@ static void P2_DrawTopCapCol(int x, int y0, int y1,
                              const byte *ftex, boolean is_dark)
 {
         int dz = (int)(cur_viewz - eff_top);
-        double inv_w0, inv_w1, inv_dw;
-        int y, y_beg;
+        double inv_w0, inv_w1, inv_dw, inv_dw_r, inv_dz_256, c0, c1, dx_w, dy_w;
+        double td_wh, bd_wh;
+        int td_y, bd_y, y, y_beg, k, socc_n, clip_n, so_cnt = 0, cl_cnt = 0;
+        short so_y0[MAX_COL_SOCC], so_y1[MAX_COL_SOCC];
+        double so_wh[MAX_COL_SOCC];
+        short cl_y0[MAX_PORTAL_CLIPS], cl_y1[MAX_PORTAL_CLIPS];
+        double cl_wh[MAX_PORTAL_CLIPS];
+        long step_eq, dy_eq_fp;
         byte *dst;
 
         if (dz <= 0 || wh <= 0 || wh_exit <= 0 || !ftex)
@@ -15644,59 +15696,97 @@ static void P2_DrawTopCapCol(int x, int y0, int y1,
         if (y1 >= viewheight) y1 = viewheight - 1;
         if (y0 > y1)
                 return;
+        if (!inv_dy_lut_built)
+                BuildInvDyLUT();
         inv_w0 = 1.0 / (double)wh;
         inv_w1 = 1.0 / (double)wh_exit;
         inv_dw = inv_w1 - inv_w0;
         if (inv_dw > -1e-9 && inv_dw < 1e-9)
                 inv_dw = (inv_dw < 0.0) ? -1e-9 : 1e-9;
+        inv_dw_r = 1.0 / inv_dw;
+        inv_dz_256 = 256.0 / (double)dz;
+        c0 = -inv_w0 * inv_dw_r;
+        c1 = ((double)dz * (1.0 / 256.0)) * inv_dw_r;
+        dx_w = (double)(ex - ox);
+        dy_w = (double)(ey - oy);
+        step_eq = (32L << 16) / (long)dz;
+        dy_eq_fp = (long)(y0 - horiz_y) * step_eq;
+
+        td_y = col_topdoor_y[x];
+        bd_y = col_botdoor_y[x];
+        td_wh = (col_topdoor_wh[x] > 0 && y0 < td_y) ? (double)col_topdoor_wh[x] : 0.0;
+        bd_wh = (col_botdoor_wh[x] > 0 && y1 >= bd_y) ? (double)col_botdoor_wh[x] : 0.0;
+
+        clip_n = col_clip_cnt[x];
+        for (k = 0; k < clip_n; k++)
+        {
+                if (y0 < col_clip[x][k].ytop || y1 >= col_clip[x][k].ybot)
+                {
+                        cl_y0[cl_cnt] = col_clip[x][k].ytop;
+                        cl_y1[cl_cnt] = col_clip[x][k].ybot;
+                        cl_wh[cl_cnt] = (double)col_clip[x][k].wh + 2.0;
+                        cl_cnt++;
+                }
+        }
+        socc_n = col_socc_cnt[x];
+        for (k = 0; k < socc_n; k++)
+        {
+                if (col_socc[x][k].ybot > y0 && col_socc[x][k].ytop <= y1)
+                {
+                        so_y0[so_cnt] = col_socc[x][k].ytop;
+                        so_y1[so_cnt] = col_socc[x][k].ybot;
+                        so_wh[so_cnt] = (double)col_socc[x][k].wh + 2.0;
+                        so_cnt++;
+                }
+        }
 
         dst = vbuf + (unsigned)y0 * draw_stride + x;
-        for (y = y0; y <= y1; y++, dst += draw_stride)
+        for (y = y0; y <= y1; y++, dst += draw_stride, dy_eq_fp += step_eq)
         {
                 int dy = y - horiz_y;
-                int dy_eq, k, socc_n = col_socc_cnt[x];
-                int clip_n = col_clip_cnt[x];
+                int dy_eq;
                 double wh_y, t;
                 long wx, wy;
                 byte raw;
                 byte *lut;
                 boolean occ = false;
-                if (dy <= 0)
+                if (dy <= 0 || dy >= MAXSCANLINES)
                         continue;
-                wh_y = ((double)dy * 256.0) / (double)dz;
-                if (col_topdoor_wh[x] > wh_y && y < col_topdoor_y[x])
-                        continue;
-                if (col_botdoor_wh[x] > wh_y && y >= col_botdoor_y[x])
-                        continue;
-                for (k = 0; k < clip_n; k++)
+                if (td_wh > 0.0 || bd_wh > 0.0 || cl_cnt > 0 || so_cnt > 0)
                 {
-                        if ((double)col_clip[x][k].wh + 2.0 > wh_y &&
-                            (y < col_clip[x][k].ytop || y >= col_clip[x][k].ybot))
+                        wh_y = (double)dy * inv_dz_256;
+                        if (td_wh > wh_y && y < td_y)
+                                continue;
+                        if (bd_wh > wh_y && y >= bd_y)
+                                continue;
+                        for (k = 0; k < cl_cnt; k++)
                         {
-                                occ = true;
-                                break;
+                                if (cl_wh[k] > wh_y && (y < cl_y0[k] || y >= cl_y1[k]))
+                                {
+                                        occ = true;
+                                        break;
+                                }
                         }
-                }
-                if (occ)
-                        continue;
-                for (k = 0; k < socc_n; k++)
-                {
-                        if (y >= col_socc[x][k].ytop && y < col_socc[x][k].ybot &&
-                            (double)col_socc[x][k].wh + 2.0 > wh_y)
+                        if (occ)
+                                continue;
+                        for (k = 0; k < so_cnt; k++)
                         {
-                                occ = true;
-                                break;
+                                if (y >= so_y0[k] && y < so_y1[k] && so_wh[k] > wh_y)
+                                {
+                                        occ = true;
+                                        break;
+                                }
                         }
+                        if (occ)
+                                continue;
                 }
-                if (occ)
-                        continue;
-                t = ((1.0 / wh_y) - inv_w0) / inv_dw;
+                t = c0 + c1 * inv_dy_lut[dy];
                 if (t < 0.0) t = 0.0;
                 else if (t > 1.0) t = 1.0;
-                wx = ox + (long)((double)(ex - ox) * t);
-                wy = oy + (long)((double)(ey - oy) * t);
+                wx = ox + (long)(dx_w * t);
+                wy = oy + (long)(dy_w * t);
                 raw = ftex[(((wx >> 10) & 63) << 6) | ((wy >> 10) & 63)];
-                dy_eq = (dy * 32) / dz;
+                dy_eq = (int)(dy_eq_fp >> 16);
                 if (dy_eq < 0) dy_eq = 0;
                 else if (dy_eq >= viewheight) dy_eq = viewheight - 1;
                 lut = is_dark ? eq_floor_dark[dy_eq] : eq_floor_lit[dy_eq];
@@ -23293,6 +23383,10 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
                 }
                 if (has_vaults || has_steps)
                 {
+                    boolean ok_rdx = (rdx_r > 1e-3 || rdx_r < -1e-3);
+                    boolean ok_rdy = (rdy_r > 1e-3 || rdy_r < -1e-3);
+                    double k_yx = ok_rdx ? (rdy_r / rdx_r) : 0.0;
+                    double k_xy = ok_rdy ? (rdx_r / rdy_r) : 0.0;
                     cur_floorz = pL->start_floorz;
                     cur_ceilz = pL->start_ceilz;
                     cur_ceil_sky = (pL->start_ceil_sky != 0);
@@ -23312,9 +23406,9 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
                             double uw_s = (ws > 1e-4) ? (suww[si] / ws) : (double)st_p->u_world;
                             double st_pfp = (double)(((long)st_p->plane_coord + ((st_p->step_sign == -1) ? 1L : 0L)) << TILESHIFT);
                             boolean skip_st = false;
-                            if (st_p->side == 0 && (rdx_r > 1e-3 || rdx_r < -1e-3))
+                            if (st_p->side == 0 && ok_rdx)
                             {
-                                long sy_e = viewy + (long)(((st_pfp - (double)viewx) / rdx_r) * rdy_r);
+                                long sy_e = viewy + (long)((st_pfp - (double)viewx) * k_yx);
                                 u_s = (sy_e + texdelta) >> 10;
                                 uw_s = (double)sy_e * (1.0 / 1024.0);
                                 if (st_p->kind == 4 && st_p->wallpic != 0)
@@ -23338,9 +23432,9 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
                                 else
                                     wh_s = CalcHeightAtPoint((long)st_pfp, sy_e);
                             }
-                            else if (st_p->side == 1 && (rdy_r > 1e-3 || rdy_r < -1e-3))
+                            else if (st_p->side == 1 && ok_rdy)
                             {
-                                long sx_e = viewx + (long)(((st_pfp - (double)viewy) / rdy_r) * rdx_r);
+                                long sx_e = viewx + (long)((st_pfp - (double)viewy) * k_xy);
                                 u_s = (sx_e + texdelta) >> 10;
                                 uw_s = (double)sx_e * (1.0 / 1024.0);
                                 if (st_p->kind == 4 && st_p->wallpic != 0)
