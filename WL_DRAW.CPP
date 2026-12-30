@@ -9679,7 +9679,14 @@ static void ProjectAndDrawVaultQuad(const vq_vert_t in_v[4], int wpic, boolean v
          {
             int yy = seg_a[k], ye = seg_b[k];
             byte *vmem = vbuf + yy * draw_stride + x;
-            while(yy <= ye) { *vmem = flat_col; vmem += draw_stride; yy++; }
+            byte *tp = (sr_slow_capturing && sr_px_tag) ? (sr_px_tag + (unsigned)yy * (unsigned)viewwidth + x) : NULL;
+            while(yy <= ye)
+            {
+               *vmem = flat_col;
+               vmem += draw_stride;
+               if(tp) { *tp = SR_PX_P2_SPAN; tp += viewwidth; }
+               yy++;
+            }
          }
          continue;
       }
@@ -9718,6 +9725,13 @@ static void ProjectAndDrawVaultQuad(const vq_vert_t in_v[4], int wpic, boolean v
                v_fp += v_step;
             }
 #endif
+            if(sr_slow_capturing && sr_px_tag)
+            {
+               byte *tp = sr_px_tag + (unsigned)yy * (unsigned)viewwidth + x;
+               int ty_i;
+               for(ty_i = yy; ty_i <= ye; ty_i++, tp += viewwidth)
+                  *tp = SR_PX_P2_SPAN;
+            }
             PushColSolidOcc(x, wh_mid, yy, ye + 1);
          }
       }
@@ -10063,11 +10077,7 @@ static boolean P2_ShouldSkipInPass1(int tx, int ty)
    if(v == 1)
       return true;
    if(v == 2)
-   {
-      if(!opt_high_ceil)
-         return false;
-      return (cur_viewz <= tileheight[tx][ty].sp_topz);
-   }
+      return opt_high_ceil;
    {
       const tileheight_t *th = &tileheight[tx][ty];
       short fz = th->floorz;
@@ -10089,7 +10099,25 @@ static void P2_DrawBridgeUndersideCol(int x, int y0, int y1,
 static void P2_DrawTopCapCol(int x, int y0, int y1,
                              long ox, long oy, long ex, long ey,
                              int wh, int wh_exit, short eff_top,
-                             const byte *ftex, boolean is_dark);
+                             const byte *ftex, boolean is_dark, int max_socc);
+
+static int CalcHeightFast(long ox, long oy)
+{
+   long dist = FixedMul(ox - viewx, viewcos) - FixedMul(oy - viewy, viewsin);
+   if(dist < 1024L)
+      return 800;
+   {
+      unsigned long d9 = (unsigned long)(dist >> 9);
+      if(d9 < 4096UL)
+         return wh_lut[d9];
+      {
+         int wh = (int)((heightnumerator >> 1) / (long)d9);
+         return (wh > 0) ? wh : 800;
+      }
+   }
+}
+
+static byte p2_br_socc[MAXVIEWWIDTH];
 
 static int P2_CalcVisSegs(int x, int wh, int *seg_a, int *seg_b, boolean *out_had_socc, int *out_yct, int *out_ycb)
 {
@@ -10249,11 +10277,18 @@ static void P2_RenderBridgeCell(const p2_spec_cell_t *it, int sx0, int sx1, int 
    int chpic = (cw > 0) ? horizwall[PlainWallTile(cw)] : PickArchTextureHoriz(tx, ty);
    const byte *utex = Pages + (chpic << 12);
    boolean is_dark = IsCellDark(tx, ty);
+   boolean need_br_top = (cur_viewz > eff_top);
    boolean marked_am = false;
    int x;
 
    cur_floorz = fz;
    cur_ceilz = it->ceilz;
+
+   if(need_br_top)
+   {
+      for(x = sx0; x <= sx1; x++)
+         p2_br_socc[x] = col_socc_cnt[x];
+   }
 
    /* Pass 2a: Bridge support posts (flat-face 4-column sparse interpolation!) */
    if(bposts != 0 && eff_bot > fz)
@@ -10648,7 +10683,25 @@ static void P2_RenderBridgeCell(const p2_spec_cell_t *it, int sx0, int sx1, int 
                               &tc, &is_vert, &bl, &wpic, &opic, &inside))
          continue;
       if(inside)
+      {
+         if(need_br_top)
+         {
+            int wh_exit = CalcHeightFast(ex, ey);
+            int y_top_b = horiz_y - (int)(((long)(eff_top - cur_viewz) * (long)wh_exit) / 256L);
+            if(y_top_b < viewheight)
+            {
+               P2_DrawTopCapCol(x, y_top_b, viewheight - 1, viewx, viewy, ex, ey,
+                                32000, wh_exit, eff_top, utex, is_dark, (int)p2_br_socc[x]);
+               PushColSolidOcc(x, wh_exit, y_top_b, viewheight);
+               if(!marked_am)
+               {
+                  AM_MarkExploredBits(tx, ty, EXP_FLOOR | EXP_FEATURE);
+                  marked_am = true;
+               }
+            }
+         }
          continue;
+      }
       xintercept = ox; yintercept = oy;
       wh = CalcHeight();
       if(wh <= 0) wh = 800;
@@ -10656,7 +10709,7 @@ static void P2_RenderBridgeCell(const p2_spec_cell_t *it, int sx0, int sx1, int 
          continue;
 
       /* Fast 4-column flat-face sparse interpolation on deck beam (+ underside if viewz < eff_bot) */
-      if(bl == 0 && x + 2 <= sx1)
+      if(bl == 0 && !need_br_top && x + 2 <= sx1)
       {
          int yd_t0 = horiz_y - (int)(((long)(eff_top - cur_viewz) * (long)wh) / 256L);
          int yd_b0 = horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh) / 256L);
@@ -10827,9 +10880,7 @@ static void P2_RenderBridgeCell(const p2_spec_cell_t *it, int sx0, int sx1, int 
          if(cur_viewz < eff_bot)
          {
             int y_bot_b;
-            xintercept = ex; yintercept = ey;
-            wh_exit = CalcHeight();
-            if(wh_exit <= 0) wh_exit = wh;
+            wh_exit = CalcHeightFast(ex, ey);
             y_bot_b = horiz_y - (int)(((long)(eff_bot - cur_viewz) * (long)wh_exit + 128L) / 256L);
             for(k = 0; k < scnt; k++)
             {
@@ -10844,6 +10895,17 @@ static void P2_RenderBridgeCell(const p2_spec_cell_t *it, int sx0, int sx1, int 
          else if(y_top_f < y_bot_f)
          {
             PushColSolidOcc(x, wh, y_top_f, y_bot_f);
+         }
+         if(need_br_top && y_top_f >= horiz_y)
+         {
+            int y_top_b;
+            wh_exit = CalcHeightFast(ex, ey);
+            y_top_b = horiz_y - (int)(((long)(eff_top - cur_viewz) * (long)wh_exit) / 256L);
+            if(y_top_b < viewheight && y_top_b <= y_top_f - 1)
+            {
+               P2_DrawTopCapCol(x, y_top_b, y_top_f - 1, ox, oy, ex, ey, wh, wh_exit, eff_top, utex, is_dark, (int)p2_br_socc[x]);
+               PushColSolidOcc(x, wh_exit, y_top_b, y_top_f);
+            }
          }
          if(sr_p2_log_active)
             SR_LogP2Event(false, x, x, wh, wh, eff_bot, eff_top);
@@ -10866,6 +10928,10 @@ static void RenderPass2OpenSpecials(void)
       return;
    if(!ray_angle_luts_built || ray_cosp_vw != viewwidth)
       BuildRayAngleLUTs();
+   if(!fast_luts_built)
+      BuildFastMathLUTs();
+   else if(wh_lut_hn != heightnumerator)
+      BuildWhLUT();
 
    for(i = 0; i < p2_spec_cnt; i++)
    {
@@ -11037,12 +11103,10 @@ static void RenderPass2OpenSpecials(void)
                if(ftex != NULL)
                {
                   int wh_exit, y_cap_b;
-                  xintercept = ex; yintercept = ey;
-                  wh_exit = CalcHeight();
-                  if(wh_exit <= 0) wh_exit = 800;
+                  wh_exit = CalcHeightFast(ex, ey);
                   y_cap_b = horiz_y - (int)(((long)(et - cur_viewz) * (long)wh_exit) / 256L);
                   P2_DrawTopCapCol(x, y_cap_b, viewheight - 1, viewx, viewy, ex, ey,
-                                   32000, wh_exit, et, ftex, is_dark);
+                                   32000, wh_exit, et, ftex, is_dark, -1);
                   if(y_cap_b < viewheight)
                      PushColSolidOcc(x, wh_exit, y_cap_b, viewheight);
                   if(!marked_am)
@@ -11236,13 +11300,11 @@ static void RenderPass2OpenSpecials(void)
             if(y_cap_f >= horiz_y)
             {
                int wh_exit, y_cap_b;
-               xintercept = ex; yintercept = ey;
-               wh_exit = CalcHeight();
-               if(wh_exit <= 0) wh_exit = wh;
+               wh_exit = CalcHeightFast(ex, ey);
                y_cap_b = horiz_y - (int)(((long)(et - cur_viewz) * (long)wh_exit) / 256L);
                if(y_cap_b < viewheight && y_cap_b <= y_cap_f)
                {
-                  P2_DrawTopCapCol(x, y_cap_b, y_cap_f, ox, oy, ex, ey, wh, wh_exit, et, ftex, is_dark);
+                  P2_DrawTopCapCol(x, y_cap_b, y_cap_f, ox, oy, ex, ey, wh, wh_exit, et, ftex, is_dark, -1);
                   PushColSolidOcc(x, wh_exit, y_cap_b, y_cap_f + 1);
                   if(!marked_am)
                   {
@@ -15675,7 +15737,7 @@ static void P2_DrawBridgeUndersideCol(int x, int y0, int y1,
 static void P2_DrawTopCapCol(int x, int y0, int y1,
                              long ox, long oy, long ex, long ey,
                              int wh, int wh_exit, short eff_top,
-                             const byte *ftex, boolean is_dark)
+                             const byte *ftex, boolean is_dark, int max_socc)
 {
         int dz = (int)(cur_viewz - eff_top);
         double inv_w0, inv_w1, inv_dw, inv_dw_r, inv_dz_256, c0, c1, dx_w, dy_w;
@@ -15728,7 +15790,7 @@ static void P2_DrawTopCapCol(int x, int y0, int y1,
                         cl_cnt++;
                 }
         }
-        socc_n = col_socc_cnt[x];
+        socc_n = (max_socc >= 0 && max_socc < col_socc_cnt[x]) ? max_socc : col_socc_cnt[x];
         for (k = 0; k < socc_n; k++)
         {
                 if (col_socc[x][k].ybot > y0 && col_socc[x][k].ytop <= y1)
